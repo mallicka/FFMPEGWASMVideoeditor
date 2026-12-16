@@ -1865,3 +1865,23 @@ kbd {
     font-size: 10px;
   }
 }
+.install {
+  padding: 7px 10px;
+  color: #52545a;
+  margin-right: 6px;
+  font-size: 12px;
+}
+@media (max-width: 1120px) {
+  .install {
+    margin: 0;
+    padding: 6px;
+  }
+  .install span {
+    display: none;
+  }
+}
+@media (max-width: 400px) {
+  header:has(.install) .projecttitle button {
+    max-width: calc(100vw - 254px);
+  }
+}

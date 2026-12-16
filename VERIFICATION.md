@@ -28,3 +28,10 @@ Final browser console errors on the editor and the synthetic capture page were `
 Native camera, microphone, screen-sharing consent dialogs and the operating system's save picker still need a physical-device pass. The native picker did not complete in headless Chromium. The browser download route was exercised end to end. Browser WebGPU compositing, sustained 60 fps on slower devices, very long source files and other browser families remain unverified.
 
 Local run artifacts are in `.gstack/browse-reports/studio/`, including `screenshots/final.png` and `Pacific-Coast-Road-Trip.mp4`. They are intentionally excluded from source control.
+
+
+## PWA and offline operation
+
+Built the production PWA and ran it through gstack Chromium on a temporary loopback origin. Confirmed a controlling service worker and 51 unique precache entries. Requested the speech WASM once online to populate its separate on-demand cache.
+
+Stopped the server completely and reloaded. The editor and sample playback worked. A request for bytes 4–19 of the sample WAV returned HTTP 206 and exactly 16 bytes. The manifest, full video and cached WASM were available. Importing a new MP4 and exporting it at 720p succeeded offline. FFprobe confirmed 90 H.264 frames at 30 fps and two AAC channels. No console errors appeared. The native OS install dialog and offline Whisper inference were outside this test.

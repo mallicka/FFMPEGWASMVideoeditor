@@ -13,6 +13,16 @@ npm run dev -- --host 127.0.0.1 --port 5173 --strictPort
 
 Open [Cutroom](http://127.0.0.1:5173/) in a current desktop Chromium browser. Keep the same browser profile and address, including the port, to see the same projects. Use HTTPS for a remote static host. For a production build, run `npm run build` and serve `dist/` at the site root.
 
+## Install and use offline
+
+Open the production site in Chrome or Edge and choose **Install** when offered in Cutroom or the browser menu. On iPhone or iPad, use **Share → Add to Home Screen**. Installation support and video codec support vary by device.
+
+Let the first visit finish online. The production service worker serves the editor, processing workers, fonts, icons, and sample media from a revisioned cache first. New releases take effect after you close all Cutroom windows and tabs and reopen the app. No active editing session is automatically reloaded.
+
+Run **Generate captions** online once before using transcription offline. The speech runtime uses an on-demand Workbox CacheFirst route and Transformers.js manages its own model cache. Other editing and export features work without the model. The app never adds private imports or exports to its service worker cache.
+
+The service worker is disabled during development. To test installation locally, run `npm run build` followed by `npm run preview -- --host 127.0.0.1`. The preview server, development server and deployed domain each have separate browser storage.
+
 ## Make a first cut
 
 1. Press Space to play the built-in road trip project. Use the project name to rename, duplicate, switch or create a project. That dialog also has timeline FPS, background color and the active color-processing backend.

@@ -29,6 +29,7 @@ import { Viewer } from './components/Viewer'
 import { Inspector } from './components/Inspector'
 import { Timeline } from './components/Timeline'
 import { Dialogs } from './components/Dialogs'
+import { InstallButton } from './components/InstallButton'
 import '@fontsource-variable/inter/index.css'
 import '@fontsource/yesteryear/latin-400.css'
 import '@fontsource/anton/latin-400.css'
@@ -147,6 +148,7 @@ export default function App() {
           </span>
         </div>
         <div className="grow" />
+        <InstallButton />
         <Button label="Undo (⌘ Z)" disabled={!history.length} onClick={() => undo()}>
           <Undo2 />
         </Button>
