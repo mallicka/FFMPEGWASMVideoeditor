@@ -4,6 +4,7 @@ import {
   applyCaptionStyleToAll,
   audioOn,
   blank,
+  canvasPointToZoomFocus,
   clampFade,
   clip,
   duckGainAt,
@@ -12,12 +13,14 @@ import {
   findPauses,
   projectCaptions,
   resampleTo16kMono,
+  retime,
   slice,
   trackVisible,
   wordAnimState,
   zoomTransformAt,
   minimapWindow,
   minimapRangeToZoomScroll,
+  type Asset,
   type Project,
   type Track,
   type Word,
@@ -398,9 +401,10 @@ test('duckGainAt ducks under speech with attack and release ramps', () => {
   assert.equal(duckGainAt(p, musicTrack, 0.5), 1)
   assert.equal(duckGainAt(p, p.tracks[0], 1.5), 1)
   assert.ok(Math.abs(duckGainAt(p, musicTrack, 1.5) - target) < 1e-9)
-  // word padding starts the duck at 0.88 with an 80ms attack
-  const attack = duckGainAt(p, musicTrack, 0.92)
-  assert.ok(attack < 1 && attack > target)
+  // word padding starts the duck at 0.88 with an 80ms attack from 0.80
+  const expectedAttack = 1 - (1 - target) * 0.5
+  const attack = duckGainAt(p, musicTrack, 0.84)
+  assert.ok(Math.abs(attack - expectedAttack) < 0.02)
   // release begins after 2.12 and lasts 350ms
   const release = duckGainAt(p, musicTrack, 2.22)
   assert.ok(release > target && release < 1)
@@ -423,6 +427,201 @@ test('duckGainAt ducks under speech with attack and release ramps', () => {
     }),
   ]
   assert.equal(duckGainAt(p, musicTrack, 0.5), 1)
+})
+
+test('projectCaptions leaves a locked Auto captions track untouched', () => {
+  const p = blank('Locked captions')
+  p.tracks = [
+    { id: 'auto', type: 'text', name: 'Auto captions', locked: true },
+    ...p.tracks,
+  ]
+  const auto = clip('auto', 0, 2, { text: 'Locked', caption: true, autoCaption: true })
+  p.clips = [auto, clip('video', 0, 3, { words: [{ text: 'x', start: 0, end: 0.5 }] })]
+  const out = projectCaptions(p)
+  assert.equal(out.tracks, p.tracks)
+  assert.equal(out.clips, p.clips)
+})
+
+test('projectCaptions keeps titles and edited captions on the Auto captions track', () => {
+  const p = blank('Preserve')
+  p.tracks = [{ id: 'auto', type: 'text', name: 'Auto captions' }, ...p.tracks]
+  const title = clip('auto', 0, 1, { text: 'Title' })
+  const editedCue = clip('auto', 0, 1, {
+    text: 'Mine',
+    caption: true,
+    autoCaption: true,
+    edited: true,
+  })
+  p.clips = [
+    title,
+    editedCue,
+    clip('video', 0, 3, {
+      words: [
+        { text: 'alpha', start: 0, end: 0.4 },
+        { text: 'beta', start: 1.5, end: 1.9 },
+      ],
+    }),
+  ]
+  const out = projectCaptions(p)
+  assert.ok(out.clips.includes(title))
+  assert.ok(out.clips.includes(editedCue))
+  const generated = out.clips.filter((c) => c.autoCaption && !c.edited)
+  assert.equal(generated.length, 1)
+  assert.equal(generated[0].text, 'beta')
+  assert.ok(generated[0].start >= end(editedCue) - 1e-9)
+})
+
+test('projectCaptions adopts legacy generated cues only when requested', () => {
+  const p = blank('Legacy')
+  p.tracks = [{ id: 'auto', type: 'text', name: 'Auto captions' }, ...p.tracks]
+  const legacy = clip('titles', 0, 1, { text: 'legacy', caption: true, wordStyle: true })
+  const srt = clip('titles', 0, 1, { text: 'srt', caption: true })
+  const title = clip('titles', 0, 1, { text: 'title', wordStyle: false })
+  p.clips = [
+    legacy,
+    srt,
+    title,
+    clip('video', 0, 3, { words: [{ text: 'hello', start: 0, end: 0.5 }] }),
+  ]
+  const normal = projectCaptions(p)
+  assert.ok(normal.clips.some((c) => c.text === 'legacy'))
+  const adopted = projectCaptions(p, { adoptLegacy: true })
+  assert.equal(adopted.clips.some((c) => c.text === 'legacy'), false)
+  assert.ok(adopted.clips.some((c) => c.text === 'srt'))
+  assert.ok(adopted.clips.some((c) => c.text === 'title'))
+  assert.ok(adopted.clips.some((c) => c.text === 'hello' && c.autoCaption))
+})
+
+test('projectCaptions uses the latest word end for cue duration', () => {
+  const p = blank('Max end')
+  p.clips = [
+    clip('video', 0, 4, {
+      words: [
+        { text: 'first', start: 0, end: 1.5 },
+        { text: 'second', start: 0.2, end: 0.9 },
+      ],
+    }),
+  ]
+  const cue = projectCaptions(p).clips.find((c) => c.autoCaption)
+  assert.ok(cue)
+  assert.ok(Math.abs(cue.duration - 1.5) < 1e-6)
+})
+
+test('applyCaptionStyleToAll skips captions on locked tracks', () => {
+  const p = blank('Locked styles')
+  p.tracks = [
+    { id: 'titles', type: 'text', name: 'Text 1' },
+    { id: 'locked', type: 'text', name: 'Locked', locked: true },
+  ]
+  const source = clip('titles', 0, 2, { text: 'src', caption: true, font: 'Anton', size: 64 })
+  const unlocked = clip('titles', 2, 2, { text: 'u', caption: true })
+  const locked = clip('locked', 0, 2, { text: 'l', caption: true })
+  p.clips = [source, unlocked, locked]
+  const next = applyCaptionStyleToAll(p, source)
+  assert.equal(next[1].font, 'Anton')
+  assert.equal(next[2], locked)
+})
+
+test('slice transforms and clips zoomKeys across cut boundaries', () => {
+  const c = clip('video', 0, 10, {
+    zoomKeys: [
+      { id: 'a', time: 1, duration: 2, scale: 2, x: 0.4, y: 0.6 },
+      { id: 'b', time: 5, duration: 1, scale: 3, x: 0.5, y: 0.5 },
+      { id: 'c', time: 8, duration: 1, scale: 2, x: 0.5, y: 0.5 },
+    ],
+  })
+  const cut = slice(c, 2, 6)
+  assert.equal(cut.zoomKeys?.length, 2)
+  const a = cut.zoomKeys![0]
+  assert.equal(a.id, 'a')
+  assert.ok(Math.abs(a.time) < 1e-9)
+  assert.ok(Math.abs(a.duration - 1) < 1e-9)
+  const b = cut.zoomKeys![1]
+  assert.equal(b.id, 'b')
+  assert.ok(Math.abs(b.time - 3) < 1e-9)
+  assert.ok(Math.abs(b.duration - 1) < 1e-9)
+})
+
+test('retime transforms zoomKeys for speed and reverse', () => {
+  const c = clip('video', 0, 4, {
+    speed: 1,
+    zoomKeys: [{ id: 'k', time: 1, duration: 1, scale: 2, x: 0.4, y: 0.6 }],
+  })
+  const fast = retime(c, 2, false)
+  const k = fast.zoomKeys![0]
+  assert.ok(Math.abs(k.time - 0.5) < 1e-9)
+  assert.ok(Math.abs(k.duration - 0.5) < 1e-9)
+  const reversed = retime(c, 1, true)
+  assert.ok(Math.abs(reversed.zoomKeys![0].time - 2) < 1e-9)
+  assert.ok(Math.abs(reversed.zoomKeys![0].duration - 1) < 1e-9)
+})
+
+test('zoomTransformAt ramps from base when the previous key already released', () => {
+  const c = clip('video', 0, 6, {
+    zoomKeys: [
+      { id: 'a', time: 0, duration: 1, scale: 2, x: 0.4, y: 0.6 },
+      { id: 'b', time: 3, duration: 1, scale: 3, x: 0.6, y: 0.4 },
+    ],
+  })
+  assert.deepEqual(zoomTransformAt(c, 2.5), { scale: 1, focusX: 0.5, focusY: 0.5 })
+  assert.deepEqual(zoomTransformAt(c, 3), { scale: 1, focusX: 0.5, focusY: 0.5 })
+  const mid = zoomTransformAt(c, 3.14)
+  assert.ok(Math.abs(mid.scale - 2) < 1e-6)
+  assert.ok(Math.abs(mid.focusX - 0.55) < 1e-6)
+  assert.ok(Math.abs(mid.focusY - 0.45) < 1e-6)
+})
+
+test('zoomTransformAt hands off smoothly from a following key', () => {
+  const c = clip('video', 0, 6, {
+    zoomKeys: [
+      { id: 'a', time: 0, duration: 1, scale: 2, x: 0.25, y: 0.25, follow: true },
+      { id: 'b', time: 3, duration: 1, scale: 3, x: 0.6, y: 0.6 },
+    ],
+  })
+  assert.deepEqual(zoomTransformAt(c, 3), { scale: 3, focusX: 0.6, focusY: 0.6 })
+  assert.deepEqual(zoomTransformAt(c, 3.1), { scale: 3, focusX: 0.6, focusY: 0.6 })
+  const before = zoomTransformAt(c, 2.9)
+  assert.ok(before.scale > 2.5 && before.scale < 3)
+})
+
+test('canvasPointToZoomFocus inverts identity, zoom, rotation, scale and flip', () => {
+  const a: Asset = {
+    id: 'a',
+    name: 'a',
+    type: 'video',
+    duration: 5,
+    width: 1000,
+    height: 1000,
+    size: 1,
+    audio: false,
+  }
+  const plain = clip('video', 0, 5, { asset: 'a' })
+  const id = canvasPointToZoomFocus(plain, a, 1, 0.25, 0.75, 1000, 1000)
+  assert.ok(Math.abs(id[0] - 0.25) < 1e-9)
+  assert.ok(Math.abs(id[1] - 0.75) < 1e-9)
+
+  const zoomed = clip('video', 0, 5, {
+    asset: 'a',
+    zoomKeys: [{ id: 'z', time: 0, duration: 4, scale: 2, x: 0.4, y: 0.6 }],
+  })
+  const z = canvasPointToZoomFocus(zoomed, a, 1, 0.5, 0.5, 1000, 1000)
+  assert.ok(Math.abs(z[0] - 0.4) < 1e-9)
+  assert.ok(Math.abs(z[1] - 0.6) < 1e-9)
+
+  const rotated = clip('video', 0, 5, { asset: 'a', rotation: 90 })
+  const r = canvasPointToZoomFocus(rotated, a, 1, 0.5, 0.75, 1000, 1000)
+  assert.ok(Math.abs(r[0] - 0.75) < 1e-9)
+  assert.ok(Math.abs(r[1] - 0.5) < 1e-9)
+
+  const scaled = clip('video', 0, 5, { asset: 'a', scale: 50 })
+  const s = canvasPointToZoomFocus(scaled, a, 1, 0.625, 0.375, 1000, 1000)
+  assert.ok(Math.abs(s[0] - 0.75) < 1e-9)
+  assert.ok(Math.abs(s[1] - 0.25) < 1e-9)
+
+  const flipped = clip('video', 0, 5, { asset: 'a', scale: 50, flipX: true })
+  const f = canvasPointToZoomFocus(flipped, a, 1, 0.375, 0.375, 1000, 1000)
+  assert.ok(Math.abs(f[0] - 0.75) < 1e-9)
+  assert.ok(Math.abs(f[1] - 0.25) < 1e-9)
 })
 
 test('minimapWindow and minimapRangeToZoomScroll compute clamped view and zoom range', () => {

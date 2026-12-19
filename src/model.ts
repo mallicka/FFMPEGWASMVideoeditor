@@ -104,6 +104,7 @@ export type Clip = Record<Property, number> & {
   captionPreset?: CaptionPreset
   highlightColor?: string
   autoCaption?: boolean
+  edited?: boolean
   zoomKeys?: ZoomKey[]
 }
 export type Project = {
@@ -265,6 +266,15 @@ export function slice(c: Clip, from: number, to: number): Clip {
     transition: from > 0 ? 'None' : c.transition,
     fadeIn: from > 0 ? 0 : c.fadeIn,
     fadeOut: to < c.duration ? 0 : c.fadeOut,
+    zoomKeys: c.zoomKeys?.length
+      ? c.zoomKeys
+          .filter((k) => k.time + k.duration > from && k.time < to)
+          .map((k) => {
+            const start = Math.max(k.time, from),
+              finish = Math.min(k.time + k.duration, to)
+            return { ...k, time: start - from, duration: Math.max(0.001, finish - start) }
+          })
+      : c.zoomKeys,
   }
 }
 export function ripple(p: Project, from: number, to: number): Project {
@@ -298,7 +308,26 @@ export function retime(c: Clip, speed: number, reverse: boolean): Clip {
       end: ratio * (flip ? c.duration - w.start : w.end),
     }))
     .sort((a, b) => a.start - b.start)
-  return { ...c, keys, speed, reverse, words, duration, fadeIn: c.fadeIn * ratio, fadeOut: c.fadeOut * ratio }
+  const zoomKeys = c.zoomKeys?.length
+    ? c.zoomKeys
+        .map((k) => ({
+          ...k,
+          time: Math.max(0, ratio * (flip ? c.duration - (k.time + k.duration) : k.time)),
+          duration: k.duration * ratio,
+        }))
+        .sort((a, b) => a.time - b.time)
+    : c.zoomKeys
+  return {
+    ...c,
+    keys,
+    speed,
+    reverse,
+    words,
+    duration,
+    zoomKeys,
+    fadeIn: c.fadeIn * ratio,
+    fadeOut: c.fadeOut * ratio,
+  }
 }
 export function audioOn(p: Project, c: Clip) {
   const track = p.tracks.find((t) => t.id === c.track)
@@ -364,6 +393,40 @@ export function fitSize(c: Clip, a: Asset | undefined, w: number, h: number) {
   if (!a) return [w * 0.85, ((h * c.size) / 1080) * 1.25]
   const f = (c.fit === 'contain' ? Math.min : Math.max)(w / a.width, h / a.height)
   return [a.width * f, a.height * f]
+}
+export function canvasPointToZoomFocus(
+  c: Clip,
+  a: Asset | undefined,
+  local: number,
+  normX: number,
+  normY: number,
+  canvasW: number,
+  canvasH: number,
+): [number, number] {
+  const v = (k: Property) => valueAt(c, k, local)
+  const [cw, ch] = fitSize(c, a, canvasW, canvasH)
+  const dx = normX * canvasW - (canvasW / 2 + (v('x') * canvasH) / 1080),
+    dy = normY * canvasH - (canvasH / 2 + (v('y') * canvasH) / 1080)
+  const angle = (v('rotation') * Math.PI) / 180,
+    cos = Math.cos(angle),
+    sin = Math.sin(angle)
+  // Invert clip rotation, then scale and flip.
+  const rx = dx * cos + dy * sin,
+    ry = -dx * sin + dy * cos
+  const scale = v('scale') / 100,
+    sx = scale * (c.flipX ? -1 : 1),
+    sy = scale * (c.flipY ? -1 : 1)
+  let ix = sx ? rx / sx : rx,
+    iy = sy ? ry / sy : ry
+  // Invert the active zoom transform.
+  const zoom = zoomTransformAt(c, local)
+  if (zoom.scale > 1) {
+    const fx = (zoom.focusX - 0.5) * cw,
+      fy = (zoom.focusY - 0.5) * ch
+    ix = ix / zoom.scale + fx
+    iy = iy / zoom.scale + fy
+  }
+  return [clamp(ix / Math.max(1e-6, cw) + 0.5, 0, 1), clamp(iy / Math.max(1e-6, ch) + 0.5, 0, 1)]
 }
 export function firstFree(p: Project, track: string, start: number, duration: number, exclude?: string) {
   for (const c of p.clips
@@ -549,8 +612,13 @@ function wordLocalSpan(c: Clip, w: Word): [number, number] {
   return [clamp(w.start, 0, c.duration), clamp(w.end, 0, c.duration)]
 }
 // Rebuild clean caption cues from every surviving transcript clip on one explicit track.
-export function projectCaptions(p: Project): { tracks: Track[]; clips: Clip[] } {
-  let track = p.tracks.find((t) => t.name === 'Auto captions')
+export function projectCaptions(
+  p: Project,
+  options?: { adoptLegacy?: boolean },
+): { tracks: Track[]; clips: Clip[] } {
+  const existing = p.tracks.find((t) => t.name === 'Auto captions')
+  if (existing?.locked) return { tracks: p.tracks, clips: p.clips }
+  let track = existing
   const template = p.clips.find(
     (c) => c.caption && (c.autoCaption || (track != null && c.track === track.id)),
   )
@@ -559,9 +627,9 @@ export function projectCaptions(p: Project): { tracks: Track[]; clips: Clip[] } 
     for (const k of captionStyleKeys)
       if (template[k] !== undefined) (style as Record<string, unknown>)[k] = template[k]
   }
-  const clips = p.clips.filter(
-    (c) => !c.autoCaption && !(track != null && c.track === track.id),
-  )
+  const locked = new Set(p.tracks.filter((t) => t.locked).map((t) => t.id))
+  // Only remove generated clips that the user has not edited, and never touch locked tracks.
+  const clips = p.clips.filter((c) => !(c.autoCaption && !c.edited && !locked.has(c.track)))
   const words: { text: string; start: number; end: number }[] = []
   for (const c of clips) {
     if (!c.words || c.caption) continue
@@ -577,7 +645,7 @@ export function projectCaptions(p: Project): { tracks: Track[]; clips: Clip[] } 
   const flush = () => {
     if (!group.length) return
     const start = group[0].start,
-      finish = group.at(-1)!.end
+      finish = Math.max(...group.map((w) => w.end))
     cues.push({
       text: group.map((w) => w.text).join(' '),
       start,
@@ -616,13 +684,29 @@ export function projectCaptions(p: Project): { tracks: Track[]; clips: Clip[] } 
     if (!ws.length) continue
     resolved.push({ text: cue.text, start: cue.start, duration, words: ws })
   }
-  if (!resolved.length && !track) return { tracks: p.tracks, clips }
+  // Never generate cues on top of user-edited caption cues on the auto caption track.
+  const preserved = clips
+    .filter((c) => track != null && c.track === track.id && c.edited)
+    .map((c) => [c.start, end(c)] as const)
+  const finalResolved = preserved.length
+    ? resolved.filter((r) => !preserved.some(([s, e]) => r.start < e && r.start + r.duration > s))
+    : resolved
+  let finalClips = clips
+  if (options?.adoptLegacy && finalResolved.length) {
+    const ranges = finalResolved.map((r) => [r.start, r.start + r.duration] as const)
+    finalClips = clips.filter((c) => {
+      if (!(c.caption && c.wordStyle && !c.autoCaption && !c.edited && !locked.has(c.track)))
+        return true
+      return !ranges.some(([s, e]) => c.start < e && end(c) > s)
+    })
+  }
+  if (!finalResolved.length && !track) return { tracks: p.tracks, clips: finalClips }
   if (!track) {
     const id = p.tracks.some((t) => t.id === 'auto-captions') ? uid() : 'auto-captions'
     track = { id, type: 'text', name: 'Auto captions' }
   }
   const tracks = p.tracks.includes(track) ? p.tracks : [track, ...p.tracks]
-  const captionClips = resolved.map((r) =>
+  const captionClips = finalResolved.map((r) =>
     clip(track!.id, r.start, r.duration, {
       text: r.text,
       size: style.size ?? (p.ratio === '9:16' ? 48 : 80),
@@ -635,7 +719,7 @@ export function projectCaptions(p: Project): { tracks: Track[]; clips: Clip[] } 
       ...style,
     }),
   )
-  return { tracks, clips: [...clips, ...captionClips] }
+  return { tracks, clips: [...finalClips, ...captionClips] }
 }
 export function wordAnimState(preset: CaptionPreset, localTime: number, word: Word) {
   const length = Math.max(1e-6, word.end - word.start)
@@ -682,24 +766,41 @@ export function zoomTransformAt(c: Clip, localTime: number) {
     }
   }
   const ramp = 0.28
+  const rampInOf = (k: ZoomKey) => Math.min(ramp, Math.max(0.0001, k.duration || ramp))
+  const evalKey = (i: number, t: number): typeof base => {
+    const k = keys[i],
+      target = stateOf(k),
+      endT = k.time + Math.max(0, k.duration),
+      rampIn = rampInOf(k)
+    if (t < k.time + rampIn) return blend(renderedBefore(i, t), target, (t - k.time) / rampIn)
+    if (t <= endT) return target
+    const next = keys[i + 1]
+    if (next && k.follow) {
+      const gap = next.time - endT
+      if (gap > 0 && t < next.time) return blend(target, stateOf(next), (t - endT) / gap)
+    }
+    const release = clamp((t - endT) / ramp, 0, 1)
+    return release < 1 ? blend(target, base, release) : base
+  }
+  function renderedBefore(i: number, t: number): typeof base {
+    if (i <= 0) return base
+    const pk = keys[i - 1],
+      pEnd = pk.time + Math.max(0, pk.duration),
+      pTarget = stateOf(pk)
+    if (t <= pEnd) return evalKey(i - 1, t)
+    if (pk.follow) {
+      const next = keys[i],
+        gap = next.time - pEnd
+      if (gap > 0 && t < next.time) return blend(pTarget, stateOf(next), (t - pEnd) / gap)
+      return stateOf(next)
+    }
+    const release = clamp((t - pEnd) / ramp, 0, 1)
+    return release < 1 ? blend(pTarget, base, release) : base
+  }
   let idx = -1
   for (let i = 0; i < keys.length; i++) if (keys[i].time <= localTime) idx = i
   if (idx < 0) return clampFocus(base)
-  const k = keys[idx],
-    target = stateOf(k),
-    prev = idx > 0 ? stateOf(keys[idx - 1]) : base,
-    endT = k.time + Math.max(0, k.duration),
-    rampIn = Math.min(ramp, Math.max(0.0001, k.duration || ramp))
-  if (localTime < k.time + rampIn) return clampFocus(blend(prev, target, (localTime - k.time) / rampIn))
-  if (localTime <= endT) return clampFocus(target)
-  const next = keys[idx + 1]
-  if (next && k.follow) {
-    const gap = next.time - endT
-    if (gap > 0 && localTime < next.time)
-      return clampFocus(blend(target, stateOf(next), (localTime - endT) / gap))
-  }
-  const release = clamp((localTime - endT) / ramp, 0, 1)
-  return release < 1 ? clampFocus(blend(target, base, release)) : clampFocus(base)
+  return clampFocus(evalKey(idx, localTime))
 }
 export function applyCaptionStyleToAll(p: Project, source: Clip): Clip[] {
   const style = {
@@ -716,7 +817,8 @@ export function applyCaptionStyleToAll(p: Project, source: Clip): Clip[] {
     highlightColor: source.highlightColor,
     wordStyle: source.wordStyle,
   }
-  return p.clips.map((c) => (c.caption ? { ...c, ...style } : c))
+  const locked = new Set(p.tracks.filter((t) => t.locked).map((t) => t.id))
+  return p.clips.map((c) => (c.caption && !locked.has(c.track) ? { ...c, ...style } : c))
 }
 export function minimapWindow(scrollLeft: number, viewportWidth: number, contentWidth: number) {
   const content = Math.max(1, contentWidth)

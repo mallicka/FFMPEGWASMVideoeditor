@@ -2018,10 +2018,24 @@ kbd {
   border-color: var(--accent);
   background: var(--tint);
 }
-.captioncue small {
+.captioncue small,
+.captioncue-time {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
+}
+.captioncue-time {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.captioncue-time:hover,
+.captioncue-time:focus-visible {
+  color: var(--accent);
+  outline: none;
 }
 .captioncue input {
   padding: 4px 6px;

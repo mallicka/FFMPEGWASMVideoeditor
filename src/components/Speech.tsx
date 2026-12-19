@@ -14,6 +14,7 @@ import {
   edit,
   newTrack,
   notify,
+  previewMatches,
   seek,
   select,
   selected,
@@ -87,17 +88,27 @@ function CaptionList() {
           <div
             key={cue.id}
             className={'captioncue' + (cue.id === id ? ' selected' : '')}
-            onClick={() => {
-              select(cue)
-              seek(cue.start)
-            }}
           >
-            <small>{timecode(cue.start, p.fps, true)}</small>
+            <button
+              type="button"
+              className="captioncue-time"
+              onClick={() => {
+                select(cue)
+                seek(cue.start)
+              }}
+            >
+              {timecode(cue.start, p.fps, true)}
+            </button>
             <input
               aria-label="Caption text"
               value={cue.text || ''}
-              onClick={(e) => e.stopPropagation()}
-              onChange={(e) => update(cue, { text: e.target.value, wordStyle: false }, 'captiontext')}
+              onChange={(e) =>
+                update(
+                  cue,
+                  { text: e.target.value, wordStyle: false, edited: true, words: undefined },
+                  'captiontext',
+                )
+              }
             />
           </div>
         ))}
@@ -113,7 +124,9 @@ export function Speech() {
   const [status, message] = useState(''),
     [threshold, db] = useState(-38),
     [minimum, ms] = useState(0.5),
-    [paddingMs, setPaddingMs] = useState(100)
+    [paddingMs, setPaddingMs] = useState(() =>
+      preview && previewMatches(preview, c) ? preview.paddingMs : 100,
+    )
   const worker = useRef<Worker | null>(null)
   const stop = () => {
     worker.current?.terminate()
@@ -125,6 +138,9 @@ export function Speech() {
   useEffect(() => {
     message('')
   }, [c?.id])
+  useEffect(() => {
+    if (preview && previewMatches(preview, c)) setPaddingMs(preview.paddingMs)
+  }, [preview, c])
   if (!c || !a?.audio || c.freeze != null || trackOf(c)?.locked)
     return (
       <>
@@ -168,6 +184,10 @@ export function Speech() {
             rawRanges: raw,
             ranges: applyPadding(raw, paddingMs),
             paddingMs,
+            offset: source.offset,
+            duration: source.duration,
+            speed: source.speed,
+            reverse: source.reverse,
           },
         })
         return
@@ -177,7 +197,7 @@ export function Speech() {
         return
       }
       const next = { ...p, clips: p.clips.map((x) => (x === source ? { ...x, words: data.words } : x)) }
-      edit(projectCaptions(next))
+      edit(projectCaptions(next, { adoptLegacy: true }))
     }
     w.onerror = (e) => {
       stop()
@@ -200,8 +220,16 @@ export function Speech() {
     let next = p
     for (const [from, to] of [...cuts].sort((a, b) => b[0] - a[0]))
       next = ripple(next, offset + from, offset + to)
-    const hasWords = next.clips.some((x) => x.words && !x.caption)
-    edit(hasWords ? { ...next, ...projectCaptions(next) } : next)
+    const cutRanges = cuts.map(([from, to]) => [offset + from, offset + to] as const)
+    const affected =
+      !!c.words ||
+      p.clips.some(
+        (x) =>
+          x.words &&
+          !x.caption &&
+          cutRanges.some(([from, to]) => x.start < to && x.start + x.duration > from),
+      )
+    edit(affected ? { ...next, ...projectCaptions(next) } : next)
     ui({ silencePreview: null })
     const first = [...cuts].sort((a, b) => a[0] - b[0])[0]
     seek(offset + first[0])
@@ -212,11 +240,11 @@ export function Speech() {
   }
   const updatePadding = (value: number) => {
     setPaddingMs(value)
-    if (preview && preview.clipId === c.id)
+    if (preview && previewMatches(preview, c))
       ui({ silencePreview: { ...preview, paddingMs: value, ranges: applyPadding(preview.rawRanges, value) } })
   }
   const fillers = transcript.filter(filler)
-  const mine = preview && preview.clipId === c.id ? preview : null
+  const mine = preview && previewMatches(preview, c) ? preview : null
   return (
     <>
       <SubtitleFiles />

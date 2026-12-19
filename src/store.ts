@@ -48,6 +48,10 @@ type State = {
     rawRanges: [number, number][]
     ranges: [number, number][]
     paddingMs: number
+    offset: number
+    duration: number
+    speed: number
+    reverse: boolean
   } | null
   pickZoomFocus: boolean
   zoomFocus: [number, number]
@@ -80,6 +84,14 @@ export const useStore = create<State>(() => ({
 export const state = useStore.getState,
   ui = useStore.setState
 export const selected = ({ p, selected }: State = state()) => p.clips.find((c) => c.id === selected)
+export const previewMatches = (preview: State['silencePreview'], c?: Clip) =>
+  !!preview &&
+  !!c &&
+  preview.clipId === c.id &&
+  Math.abs(preview.offset - c.offset) < 1e-6 &&
+  Math.abs(preview.duration - c.duration) < 1e-6 &&
+  preview.speed === c.speed &&
+  preview.reverse === c.reverse
 export const trackOf = (c: Clip, p = state().p) => p.tracks.find((t) => t.id === c.track)
 export const assetOf = (c?: Clip, p = state().p) => p.assets.find((a) => a.id === c?.asset)
 export const clock = { time: 3.4, observers: new Set<() => void>() }

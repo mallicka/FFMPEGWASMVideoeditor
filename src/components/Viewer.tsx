@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import {
   animate,
+  canvasPointToZoomFocus,
   clamp,
   dimensions,
   end,
@@ -159,11 +160,17 @@ export function Viewer() {
   function hit(e: PointerEvent) {
     if (pickZoomFocus) {
       const rect = canvas.current!.getBoundingClientRect()
-      const x = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1),
-        y = clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1)
+      const nx = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1),
+        ny = clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1)
       const clip = selected()
       const local = clip ? clamp(clock.time - clip.start, 0, clip.duration) : 0
-      const key = clip?.zoomKeys?.find((k) => local >= k.time && local <= k.time + k.duration)
+      const [x, y] = clip
+        ? canvasPointToZoomFocus(clip, assetOf(clip), local, nx, ny, w, h)
+        : [nx, ny]
+      const key = clip?.zoomKeys
+        ?.filter((k) => local >= k.time && local <= k.time + k.duration)
+        .sort((a, b) => a.time - b.time)
+        .at(-1)
       if (clip && key)
         update(clip, {
           zoomKeys: clip.zoomKeys!.map((k) => (k.id === key.id ? { ...k, x, y } : k)),
@@ -269,7 +276,7 @@ export function Viewer() {
               <i className="vertical" />
             </div>
           )}
-          {showBox && !rate && c && active(c) && (
+          {showBox && !pickZoomFocus && !rate && c && active(c) && (
             <>
               {box(c)}
               <label className="quick-opacity" onPointerDown={(e) => e.stopPropagation()}>

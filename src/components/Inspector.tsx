@@ -153,7 +153,9 @@ export function Inspector() {
             <textarea
               aria-label="Edit text"
               value={c.text}
-              onChange={(e) => patch({ text: e.target.value, wordStyle: false }, 'text')}
+              onChange={(e) =>
+                patch({ text: e.target.value, wordStyle: false, edited: true, words: undefined }, 'text')
+              }
             />
             <div className="row">
               <select
@@ -338,7 +340,7 @@ export function Inspector() {
                       label="Pick focus on canvas"
                       active={pickZoomFocus}
                       onClick={() => {
-                        ui({ pickZoomFocus: !pickZoomFocus, mobile: 'preview' })
+                        ui({ pickZoomFocus: !pickZoomFocus, showBox: false, mobile: 'preview' })
                       }}
                     >
                       <Crosshair />

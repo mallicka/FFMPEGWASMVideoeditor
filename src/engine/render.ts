@@ -73,6 +73,11 @@ function synthWords(text: string, duration: number): Word[] {
   const each = Math.max(0.001, duration / tokens.length)
   return tokens.map((token, i) => ({ text: token, start: i * each, end: (i + 1) * each }))
 }
+function wordsMatchText(words: Word[], text: string): boolean {
+  const tokens = words.map((w) => w.text.trim()).filter(Boolean),
+    expected = text.trim().split(/\s+/).filter(Boolean)
+  return tokens.length === expected.length && tokens.every((t, i) => t === expected[i])
+}
 function title(ctx: Ctx, c: Clip, t: number, w: number, h: number) {
   const size = (c.size * h) / 1080
   ctx.font =
@@ -86,11 +91,12 @@ function title(ctx: Ctx, c: Clip, t: number, w: number, h: number) {
   ctx.letterSpacing = ((c.tracking || 0) * h) / 1080 + 'px'
   const lines = (c.text || '').split('\n')
   const preset: CaptionPreset = c.captionPreset ?? (c.wordStyle ? 'pop' : 'static')
-  const words = c.words?.length
-    ? c.words
-    : preset !== 'static' && c.text?.trim()
-      ? synthWords(c.text, c.duration)
-      : undefined
+  const words =
+    c.words?.length && wordsMatchText(c.words, c.text || '')
+      ? c.words
+      : preset !== 'static' && c.text?.trim()
+        ? synthWords(c.text, c.duration)
+        : undefined
   const wordMode = !!words?.length && (!!c.wordStyle || preset !== 'static')
   const widths = lines.map((s) => ctx.measureText(s).width)
   const width = Math.max(...widths)

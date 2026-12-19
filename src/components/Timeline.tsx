@@ -51,6 +51,7 @@ import {
   newTrack,
   notify,
   observe,
+  previewMatches,
   seek,
   select,
   selected,
@@ -77,15 +78,16 @@ export function Timeline() {
     minimap = useRef<HTMLDivElement>(null),
     minimapHead = useRef<HTMLDivElement>(null)
   const { width } = useSize(viewport)
-  const gutter = width <= 740 ? 110 : 212
+  const gutter = width <= 740 ? 86 : 212
   const len = lengthOf(p)
+  const laneWidth = Math.max(1, width - gutter)
   const basePx = Math.max(1, (width - gutter - 34) / Math.max(10, len))
   const px = basePx * zoom
-  const total = Math.max(width - gutter, (len + 3) * px)
+  const total = Math.max(laneWidth, (len + 3) * px)
+  const baseTotal = Math.max(laneWidth, (len + 3) * basePx)
   const contentWidth = total + gutter
-  const baseContent = Math.max(1, (len + 3) * basePx)
-  const laneWidth = Math.max(1, width - gutter)
-  const map = minimapWindow(scrollX || 0, width, contentWidth)
+  const map = minimapWindow(scrollX || 0, laneWidth, total)
+  const mapDuration = total / px
   const anchor = useRef<[number, number] | undefined>(undefined)
   const time = (x: number) =>
     Math.max(
@@ -108,11 +110,12 @@ export function Timeline() {
       const x = clock.time * px,
         el = viewport.current!
       playhead.current!.style.transform = 'translate3d(' + x + 'px,0,0)'
-      if (minimapHead.current) minimapHead.current.style.left = (clock.time / Math.max(1, len)) * 100 + '%'
+      if (minimapHead.current)
+        minimapHead.current.style.left = (clock.time / Math.max(0.0001, mapDuration)) * 100 + '%'
       if (state().rate && (x - el.scrollLeft > width - gutter - 4 || x < el.scrollLeft))
         el.scrollLeft = x - width * 0.3
     })
-  }, [px, width, len])
+  }, [px, width, len, mapDuration])
   useEffect(() => {
     const wheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) {
@@ -272,7 +275,7 @@ export function Timeline() {
           ))}
         </div>
         {silencePreview &&
-          silencePreview.clipId === x.id &&
+          previewMatches(silencePreview, x) &&
           silencePreview.ranges.map(([s, e], i) => (
             <i
               key={'silence-' + i}
@@ -361,7 +364,7 @@ export function Timeline() {
     [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600].find((n) => n * px >= 58) ?? 7200
   const start = Math.floor(scrollX / (px * interval))
   const applyZoomRange = (startFrac: number, endFrac: number) => {
-    const { zoom: z, scrollLeft } = minimapRangeToZoomScroll(startFrac, endFrac, laneWidth, baseContent)
+    const { zoom: z, scrollLeft } = minimapRangeToZoomScroll(startFrac, endFrac, laneWidth, baseTotal)
     ui({ zoom: z })
     requestAnimationFrame(() => {
       if (!viewport.current) return
@@ -373,7 +376,7 @@ export function Timeline() {
     if (!minimap.current) return
     const rect = minimap.current.getBoundingClientRect(),
       f = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1)
-    const left = clamp(f - map.width / 2, 0, 1 - map.width) * contentWidth
+    const left = clamp(f - map.width / 2, 0, 1 - map.width) * total
     viewport.current!.scrollLeft = left
     scroll(left)
   }
@@ -662,8 +665,9 @@ export function Timeline() {
                   key={x.id}
                   className={tr.type}
                   style={{
-                    left: (x.start / Math.max(1, len)) * 100 + '%',
-                    width: Math.max(0.4, (x.duration / Math.max(1, len)) * 100) + '%',
+                    left: (x.start / Math.max(0.0001, mapDuration)) * 100 + '%',
+                    width:
+                      Math.max(0.4, (x.duration / Math.max(0.0001, mapDuration)) * 100) + '%',
                     top: (ti / Math.max(1, p.tracks.length)) * 100 + '%',
                     height: 100 / Math.max(1, p.tracks.length) - 2 + '%',
                   }}
@@ -678,10 +682,11 @@ export function Timeline() {
             const el = minimap.current!
             const initial = viewport.current!.scrollLeft
             drag(e, (dx) => {
+              if (dx === 0) return
               const next = clamp(
-                initial + (dx / Math.max(1, el.clientWidth)) * contentWidth,
+                initial + (dx / Math.max(1, el.clientWidth)) * total,
                 0,
-                Math.max(0, contentWidth - width),
+                Math.max(0, total - laneWidth),
               )
               viewport.current!.scrollLeft = next
               scroll(next)
@@ -696,6 +701,7 @@ export function Timeline() {
               const s = map.start,
                 end = map.start + map.width
               drag(e, (dx) => {
+                if (dx === 0) return
                 const frac = dx / Math.max(1, el.clientWidth)
                 applyZoomRange(clamp(s + frac, 0, end - 0.02), end)
               })
@@ -709,6 +715,7 @@ export function Timeline() {
               const s = map.start,
                 end = map.start + map.width
               drag(e, (dx) => {
+                if (dx === 0) return
                 const frac = dx / Math.max(1, el.clientWidth)
                 applyZoomRange(s, clamp(end + frac, s + 0.02, 1))
               })
@@ -718,7 +725,7 @@ export function Timeline() {
         <div
           className="minimap-playhead"
           ref={minimapHead}
-          style={{ left: (clock.time / Math.max(1, len)) * 100 + '%' }}
+          style={{ left: (clock.time / Math.max(0.0001, mapDuration)) * 100 + '%' }}
         />
       </div>
     </div>
