@@ -5,32 +5,41 @@ import {
   AlignRight,
   ChevronDown,
   Crop,
+  Crosshair,
   Diamond,
   FlipHorizontal2,
   FlipVertical2,
   SlidersHorizontal,
+  Trash2,
 } from 'lucide-react'
 import {
   animate,
+  applyCaptionStyleToAll,
   clamp,
+  clampFade,
   end,
   keyAt,
   keyTimes,
   looks,
   retime,
   transitions,
+  uid,
   valueAt,
+  type CaptionPreset,
   type Clip,
   type Property,
+  type ZoomKey,
 } from '../model'
 import {
   assetOf,
   clock,
   detach,
   edit,
+  notify,
   observe,
   seek,
   selected,
+  setTrack,
   split,
   state,
   trackOf,
@@ -40,7 +49,7 @@ import {
 } from '../store'
 import { Button, NumberBox, Section, Slider } from './common'
 export function Inspector() {
-  const { p, inspect } = useStore(),
+  const { p, inspect, zoomFocus, pickZoomFocus } = useStore(),
     c = selected(),
     a = assetOf(c)
   const [, refresh] = useState(0)
@@ -99,6 +108,24 @@ export function Inspector() {
     />
   )
   const keys = keyTimes(c)
+  const track = trackOf(c)
+  const addZoom = (scale: number) => {
+    const key: ZoomKey = {
+      id: uid(),
+      time: local,
+      duration: Math.min(2, Math.max(0.2, c.duration - local)),
+      scale,
+      x: zoomFocus[0],
+      y: zoomFocus[1],
+      follow: false,
+    }
+    patch({ zoomKeys: [...(c.zoomKeys ?? []), key] })
+  }
+  const updateZoom = (id: string, changes: Partial<ZoomKey>) =>
+    patch(
+      { zoomKeys: (c.zoomKeys ?? []).map((k) => (k.id === id ? { ...k, ...changes } : k)) },
+      'zoom-' + id,
+    )
   const timing = (speed: number, reverse = c.reverse) => {
     const next = retime(c, speed, reverse)
     edit({
@@ -126,7 +153,9 @@ export function Inspector() {
             <textarea
               aria-label="Edit text"
               value={c.text}
-              onChange={(e) => patch({ text: e.target.value, wordStyle: false }, 'text')}
+              onChange={(e) =>
+                patch({ text: e.target.value, wordStyle: false, edited: true, words: undefined }, 'text')
+              }
             />
             <div className="row">
               <select
@@ -188,6 +217,40 @@ export function Inspector() {
                 {['Drop shadow', 'Background pill', 'Outline'][i]}
               </label>
             ))}
+            <label className="row">
+              Caption preset
+              <select
+                aria-label="Caption preset"
+                className="grow"
+                value={c.captionPreset ?? 'static'}
+                onChange={(e) => patch({ captionPreset: e.target.value as CaptionPreset })}
+              >
+                <option value="static">Static</option>
+                <option value="pill">Highlight Pill</option>
+                <option value="pop">Pop-In Scale</option>
+                <option value="fill">Color-Fill</option>
+              </select>
+            </label>
+            <div className="row">
+              <span>Highlight color</span>
+              <input
+                type="color"
+                aria-label="Highlight color"
+                value={c.highlightColor ?? '#ffdf36'}
+                onChange={(e) => patch({ highlightColor: e.target.value }, 'highlight')}
+              />
+              <span className="grow">{c.highlightColor ?? '#ffdf36'}</span>
+            </div>
+            <button
+              className="outline"
+              disabled={!p.clips.some((x) => x.caption)}
+              onClick={() => {
+                edit({ clips: applyCaptionStyleToAll(p, c) })
+                notify('Caption style applied to all captions')
+              }}
+            >
+              Apply to all captions
+            </button>
           </Section>
         )}
         {(tab === 'Video' || tab === 'Style' || tab === 'Text') && (
@@ -263,6 +326,65 @@ export function Inspector() {
             </Section>
             {!text && (
               <>
+                <Section title="Click-to-Zoom & Cursor Follow">
+                  <div className="row wrap">
+                    <button className="outline grow" onClick={() => addZoom(1.5)}>
+                      Zoom 1.5× to Cursor
+                    </button>
+                    <button className="outline grow" onClick={() => addZoom(2)}>
+                      Zoom 2× to Cursor
+                    </button>
+                  </div>
+                  <div className="row">
+                    <Button
+                      label="Pick focus on canvas"
+                      active={pickZoomFocus}
+                      onClick={() => {
+                        ui({ pickZoomFocus: !pickZoomFocus, showBox: false, mobile: 'preview' })
+                      }}
+                    >
+                      <Crosshair />
+                    </Button>
+                    <span className="grow">Pick focus on canvas</span>
+                    <small>
+                      X {zoomFocus[0].toFixed(2)} · Y {zoomFocus[1].toFixed(2)}
+                    </small>
+                  </div>
+                  {c.zoomKeys?.length ? (
+                    c.zoomKeys.map((k) => (
+                      <div key={k.id} className="row zoomkey">
+                        <button className="soft" onClick={() => seek(c.start + k.time)}>
+                          {k.scale.toFixed(1)}× · {k.time.toFixed(2)}s
+                        </button>
+                        <NumberBox
+                          label="Zoom duration"
+                          min={0.1}
+                          max={Math.max(0.1, c.duration)}
+                          step={0.1}
+                          suffix="s"
+                          value={k.duration}
+                          onChange={(duration) => updateZoom(k.id, { duration })}
+                        />
+                        <label className="row">
+                          <input
+                            type="checkbox"
+                            checked={!!k.follow}
+                            onChange={() => updateZoom(k.id, { follow: !k.follow })}
+                          />
+                          Follow
+                        </label>
+                        <Button
+                          label="Delete zoom keyframe"
+                          onClick={() => patch({ zoomKeys: (c.zoomKeys ?? []).filter((x) => x.id !== k.id) })}
+                        >
+                          <Trash2 size={13} />
+                        </Button>
+                      </div>
+                    ))
+                  ) : (
+                    <p>No zoom keyframes. Pick a focus and add a zoom preset.</p>
+                  )}
+                </Section>
                 <Section title="Crop" open={false} reset={() => patch({ crop: [0, 0, 0, 0] })}>
                   <button
                     className="outline"
@@ -374,7 +496,14 @@ export function Inspector() {
                   max={Math.min(c.duration, 15)}
                   step={0.05}
                   suffix="s"
-                  onChange={(n) => patch({ [k]: n }, k)}
+                  onChange={(n) =>
+                    patch(
+                      k === 'fadeIn'
+                        ? clampFade(n, c.fadeOut, c.duration, 'in')
+                        : clampFade(c.fadeIn, n, c.duration, 'out'),
+                      k,
+                    )
+                  }
                 />
               ))}
               <label className="row">
@@ -385,6 +514,29 @@ export function Inspector() {
                 <button className="outline" onClick={() => detach(c)}>
                   Detach audio to track
                 </button>
+              )}
+              {track && track.type !== 'text' && (
+                <>
+                  <label className="row">
+                    <input
+                      type="checkbox"
+                      checked={!!track.autoDuck}
+                      onChange={() => setTrack(track, { autoDuck: !track.autoDuck })}
+                    />
+                    Auto-duck under speech
+                  </label>
+                  {track.autoDuck && (
+                    <Slider
+                      label="Duck depth"
+                      min={-18}
+                      max={-12}
+                      step={1}
+                      suffix=" dB"
+                      value={track.duckDb ?? -15}
+                      onChange={(duckDb) => setTrack(track, { duckDb }, track.id + 'duck')}
+                    />
+                  )}
+                </>
               )}
               <button className="outline" onClick={() => ui({ panel: 'Captions', mobile: 'library' })}>
                 Captions & silence removal

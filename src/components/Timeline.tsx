@@ -23,10 +23,23 @@ import {
   Trash2,
   Type,
   Video,
+  Volume1,
   Volume2,
-  VolumeX,
 } from 'lucide-react'
-import { keyTimes, clamp, end, firstFree, lengthOf, slice, timecode, type Clip, type Track } from '../model'
+import {
+  keyTimes,
+  clamp,
+  clampFade,
+  end,
+  firstFree,
+  lengthOf,
+  minimapRangeToZoomScroll,
+  minimapWindow,
+  slice,
+  timecode,
+  type Clip,
+  type Track,
+} from '../model'
 import {
   assetOf,
   clock,
@@ -38,6 +51,7 @@ import {
   newTrack,
   notify,
   observe,
+  previewMatches,
   seek,
   select,
   selected,
@@ -52,19 +66,28 @@ import { Button, drag, useSize } from './common'
 import { Wave } from './Library'
 
 export function Timeline() {
-  const { p, zoom, snap, blade, selected: id } = useStore(),
+  const { p, zoom, snap, blade, selected: id, silencePreview } = useStore(),
     c = selected()
   const [add, menu] = useState(false),
     [mix, mixer] = useState(false),
     [guide, line] = useState<number>(),
-    [drop, setDrop] = useState('')
+    [drop, setDrop] = useState(''),
+    [scrollX, scroll] = useState(0)
   const viewport = useRef<HTMLDivElement>(null),
-    playhead = useRef<HTMLDivElement>(null)
+    playhead = useRef<HTMLDivElement>(null),
+    minimap = useRef<HTMLDivElement>(null),
+    minimapHead = useRef<HTMLDivElement>(null)
   const { width } = useSize(viewport)
-  const gutter = width <= 740 ? 86 : 154
+  const gutter = width <= 740 ? 86 : 212
   const len = lengthOf(p)
-  const px = Math.max(1, (width - gutter - 34) / Math.max(10, len)) * zoom
-  const total = Math.max(width - gutter, (len + 3) * px)
+  const laneWidth = Math.max(1, width - gutter)
+  const basePx = Math.max(1, (width - gutter - 34) / Math.max(10, len))
+  const px = basePx * zoom
+  const total = Math.max(laneWidth, (len + 3) * px)
+  const baseTotal = Math.max(laneWidth, (len + 3) * basePx)
+  const contentWidth = total + gutter
+  const map = minimapWindow(scrollX || 0, laneWidth, total)
+  const mapDuration = total / px
   const anchor = useRef<[number, number] | undefined>(undefined)
   const time = (x: number) =>
     Math.max(
@@ -87,10 +110,12 @@ export function Timeline() {
       const x = clock.time * px,
         el = viewport.current!
       playhead.current!.style.transform = 'translate3d(' + x + 'px,0,0)'
+      if (minimapHead.current)
+        minimapHead.current.style.left = (clock.time / Math.max(0.0001, mapDuration)) * 100 + '%'
       if (state().rate && (x - el.scrollLeft > width - gutter - 4 || x < el.scrollLeft))
         el.scrollLeft = x - width * 0.3
     })
-  }, [px, width])
+  }, [px, width, len, mapDuration])
   useEffect(() => {
     const wheel = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) {
@@ -172,8 +197,8 @@ export function Timeline() {
           line(undefined)
           changes =
             kind === 'in'
-              ? { fadeIn: clamp(x.fadeIn + dx / px, 0, x.duration) }
-              : { fadeOut: clamp(x.fadeOut - dx / px, 0, x.duration) }
+              ? clampFade(x.fadeIn + dx / px, x.fadeOut, x.duration, 'in')
+              : clampFade(x.fadeIn, x.fadeOut - dx / px, x.duration, 'out')
         } else {
           const row = document.elementFromPoint(ev.clientX, ev.clientY)?.closest<HTMLElement>('[data-row]')
             ?.dataset.row
@@ -249,6 +274,44 @@ export function Timeline() {
             <Diamond className="keymark" key={i} style={{ left: (time / x.duration) * 100 + '%' }} />
           ))}
         </div>
+        {silencePreview &&
+          previewMatches(silencePreview, x) &&
+          silencePreview.ranges.map(([s, e], i) => (
+            <i
+              key={'silence-' + i}
+              className="silence-mark"
+              style={{
+                left: (s / Math.max(0.0001, x.duration)) * 100 + '%',
+                width: ((e - s) / Math.max(0.0001, x.duration)) * 100 + '%',
+              }}
+            />
+          ))}
+        {a?.audio && (x.fadeIn > 0 || x.fadeOut > 0) && (
+          <>
+            {x.fadeIn > 0 && (
+              <svg
+                className="fadecurve in"
+                style={{ width: Math.max(2, x.fadeIn * px) }}
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <path d="M0 100 Q 30 30 100 0 L100 100 Z" />
+              </svg>
+            )}
+            {x.fadeOut > 0 && (
+              <svg
+                className="fadecurve out"
+                style={{ width: Math.max(2, x.fadeOut * px) }}
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <path d="M0 0 Q 70 30 100 100 L0 100 Z" />
+              </svg>
+            )}
+          </>
+        )}
         {!tr.locked && (
           <>
             <i className="trim left" title="Trim start" onPointerDown={(e) => manipulate(e, x, tr, 'left')} />
@@ -256,17 +319,27 @@ export function Timeline() {
             {a?.audio && (
               <>
                 <i
-                  className="fade"
+                  className="fade in"
                   title="Fade in"
-                  style={{ left: x.fadeIn * px }}
+                  style={{ left: 7 }}
                   onPointerDown={(e) => manipulate(e, x, tr, 'in')}
                 />
                 <i
-                  className="fade"
+                  className="fade out"
                   title="Fade out"
-                  style={{ right: x.fadeOut * px }}
+                  style={{ right: 7 }}
                   onPointerDown={(e) => manipulate(e, x, tr, 'out')}
                 />
+                {x.fadeIn > 0 && (
+                  <span className="fadebadge in" style={{ left: Math.min(8, x.fadeIn * px) }}>
+                    {x.fadeIn.toFixed(2)}s
+                  </span>
+                )}
+                {x.fadeOut > 0 && (
+                  <span className="fadebadge out" style={{ right: Math.min(8, x.fadeOut * px) }}>
+                    {x.fadeOut.toFixed(2)}s
+                  </span>
+                )}
               </>
             )}
             {x.transition !== 'None' && (
@@ -289,8 +362,24 @@ export function Timeline() {
   }
   const interval =
     [0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600].find((n) => n * px >= 58) ?? 7200
-  const [scrollX, scroll] = useState(0)
   const start = Math.floor(scrollX / (px * interval))
+  const applyZoomRange = (startFrac: number, endFrac: number) => {
+    const { zoom: z, scrollLeft } = minimapRangeToZoomScroll(startFrac, endFrac, laneWidth, baseTotal)
+    ui({ zoom: z })
+    requestAnimationFrame(() => {
+      if (!viewport.current) return
+      viewport.current.scrollLeft = scrollLeft
+      scroll(viewport.current.scrollLeft)
+    })
+  }
+  const jumpMinimap = (e: PointerEvent) => {
+    if (!minimap.current) return
+    const rect = minimap.current.getBoundingClientRect(),
+      f = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1)
+    const left = clamp(f - map.width / 2, 0, 1 - map.width) * total
+    viewport.current!.scrollLeft = left
+    scroll(left)
+  }
   return (
     <div className="timeline">
       <div className="toolbar row">
@@ -356,17 +445,43 @@ export function Timeline() {
           {p.tracks
             .filter((t) => t.type !== 'text')
             .map((t) => (
-              <label key={t.id} className="row">
-                {t.name}
-                <input
-                  type="range"
-                  min={0}
-                  max={200}
-                  value={t.gain ?? 100}
-                  onChange={(e) => setTrack(t, { gain: +e.target.value }, t.id)}
-                />
-                {t.gain ?? 100}%
-              </label>
+              <div key={t.id} className="mixer-track">
+                <label className="row">
+                  {t.name}
+                  <input
+                    type="range"
+                    min={0}
+                    max={200}
+                    value={t.gain ?? 100}
+                    onChange={(e) => setTrack(t, { gain: +e.target.value }, t.id)}
+                  />
+                  {t.gain ?? 100}%
+                </label>
+                <div className="row">
+                  <Button
+                    label={'Auto-duck ' + t.name}
+                    active={!!t.autoDuck}
+                    onClick={() => setTrack(t, { autoDuck: !t.autoDuck })}
+                  >
+                    <Volume1 />
+                  </Button>
+                  <span className="grow">{t.autoDuck ? 'Auto-duck' : 'Auto-duck off'}</span>
+                  {t.autoDuck && (
+                    <>
+                      <input
+                        aria-label={'Duck depth ' + t.name}
+                        type="range"
+                        min={-18}
+                        max={-12}
+                        step={1}
+                        value={t.duckDb ?? -15}
+                        onChange={(e) => setTrack(t, { duckDb: +e.target.value }, t.id + 'duck')}
+                      />
+                      <small>{t.duckDb ?? -15} dB</small>
+                    </>
+                  )}
+                </div>
+              </div>
             ))}
         </div>
       )}
@@ -440,7 +555,15 @@ export function Timeline() {
             </div>
           </div>
           {p.tracks.map((t) => (
-            <div key={t.id} className={'track ' + t.type + (t.hidden || t.locked ? ' dim' : '')}>
+            <div
+              key={t.id}
+              className={
+                'track ' +
+                t.type +
+                (t.collapsed ? ' collapsed' : '') +
+                (t.hidden || t.locked ? ' dim' : '')
+              }
+            >
               <div className="trackhead row">
                 {t.type === 'video' ? <Video /> : t.type === 'text' ? <Type /> : <Music2 />}
                 <span>{t.name}</span>
@@ -459,24 +582,36 @@ export function Timeline() {
                     {t.hidden ? <EyeOff /> : <Eye />}
                   </Button>
                 )}
+                <Button
+                  label={'Mute ' + t.name}
+                  active={t.muted}
+                  onClick={() => setTrack(t, { muted: !t.muted })}
+                >
+                  M
+                </Button>
+                <Button
+                  label={'Solo ' + t.name}
+                  active={t.solo}
+                  onClick={() => setTrack(t, { solo: !t.solo })}
+                >
+                  S
+                </Button>
                 {t.type !== 'text' && (
-                  <>
-                    <Button
-                      label={'Solo ' + t.name}
-                      active={t.solo}
-                      onClick={() => setTrack(t, { solo: !t.solo })}
-                    >
-                      S
-                    </Button>
-                    <Button
-                      label={'Mute ' + t.name}
-                      active={t.muted}
-                      onClick={() => setTrack(t, { muted: !t.muted })}
-                    >
-                      {t.muted ? <VolumeX /> : <Volume2 />}
-                    </Button>
-                  </>
+                  <Button
+                    label={'Auto-duck ' + t.name}
+                    active={!!t.autoDuck}
+                    onClick={() => setTrack(t, { autoDuck: !t.autoDuck })}
+                  >
+                    <Volume1 />
+                  </Button>
                 )}
+                <Button
+                  label={(t.collapsed ? 'Expand ' : 'Collapse ') + t.name}
+                  active={!!t.collapsed}
+                  onClick={() => setTrack(t, { collapsed: !t.collapsed })}
+                >
+                  <ChevronDown style={{ transform: t.collapsed ? 'rotate(-90deg)' : '' }} />
+                </Button>
               </div>
               <div
                 className={'lane ' + (drop === t.id ? 'dropping' : '')}
@@ -519,6 +654,79 @@ export function Timeline() {
           </div>
           {guide !== undefined && <div className="snapline" style={{ left: gutter + guide * px }} />}
         </div>
+      </div>
+      <div className="minimap" ref={minimap} onPointerDown={jumpMinimap} aria-label="Timeline overview">
+        <div className="minimap-clips" aria-hidden="true">
+          {p.tracks.map((tr, ti) =>
+            p.clips
+              .filter((x) => x.track === tr.id)
+              .map((x) => (
+                <i
+                  key={x.id}
+                  className={tr.type}
+                  style={{
+                    left: (x.start / Math.max(0.0001, mapDuration)) * 100 + '%',
+                    width:
+                      Math.max(0.4, (x.duration / Math.max(0.0001, mapDuration)) * 100) + '%',
+                    top: (ti / Math.max(1, p.tracks.length)) * 100 + '%',
+                    height: 100 / Math.max(1, p.tracks.length) - 2 + '%',
+                  }}
+                />
+              )),
+          )}
+        </div>
+        <div
+          className="minimap-window"
+          style={{ left: map.start * 100 + '%', width: map.width * 100 + '%' }}
+          onPointerDown={(e) => {
+            const el = minimap.current!
+            const initial = viewport.current!.scrollLeft
+            drag(e, (dx) => {
+              if (dx === 0) return
+              const next = clamp(
+                initial + (dx / Math.max(1, el.clientWidth)) * total,
+                0,
+                Math.max(0, total - laneWidth),
+              )
+              viewport.current!.scrollLeft = next
+              scroll(next)
+            })
+          }}
+        >
+          <i
+            className="minimap-handle left"
+            title="Zoom to range start"
+            onPointerDown={(e) => {
+              const el = minimap.current!
+              const s = map.start,
+                end = map.start + map.width
+              drag(e, (dx) => {
+                if (dx === 0) return
+                const frac = dx / Math.max(1, el.clientWidth)
+                applyZoomRange(clamp(s + frac, 0, end - 0.02), end)
+              })
+            }}
+          />
+          <i
+            className="minimap-handle right"
+            title="Zoom to range end"
+            onPointerDown={(e) => {
+              const el = minimap.current!
+              const s = map.start,
+                end = map.start + map.width
+              drag(e, (dx) => {
+                if (dx === 0) return
+                const frac = dx / Math.max(1, el.clientWidth)
+                applyZoomRange(s, clamp(end + frac, s + 0.02, 1))
+              })
+            }}
+          />
+        </div>
+        <div
+          className="minimap-playhead"
+          ref={minimapHead}
+          style={{ left: (clock.time / Math.max(0.0001, mapDuration)) * 100 + '%' }}
+        />
       </div>
     </div>
   )

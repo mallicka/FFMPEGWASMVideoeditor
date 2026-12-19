@@ -43,6 +43,18 @@ type State = {
   convert?: Asset
   mobile: 'library' | 'preview' | 'inspector'
   ready: boolean
+  silencePreview: {
+    clipId: string
+    rawRanges: [number, number][]
+    ranges: [number, number][]
+    paddingMs: number
+    offset: number
+    duration: number
+    speed: number
+    reverse: boolean
+  } | null
+  pickZoomFocus: boolean
+  zoomFocus: [number, number]
 }
 const sample = demo()
 export const useStore = create<State>(() => ({
@@ -65,10 +77,21 @@ export const useStore = create<State>(() => ({
   volume: 1,
   mobile: 'preview',
   ready: false,
+  silencePreview: null,
+  pickZoomFocus: false,
+  zoomFocus: [0.5, 0.5],
 }))
 export const state = useStore.getState,
   ui = useStore.setState
 export const selected = ({ p, selected }: State = state()) => p.clips.find((c) => c.id === selected)
+export const previewMatches = (preview: State['silencePreview'], c?: Clip) =>
+  !!preview &&
+  !!c &&
+  preview.clipId === c.id &&
+  Math.abs(preview.offset - c.offset) < 1e-6 &&
+  Math.abs(preview.duration - c.duration) < 1e-6 &&
+  preview.speed === c.speed &&
+  preview.reverse === c.reverse
 export const trackOf = (c: Clip, p = state().p) => p.tracks.find((t) => t.id === c.track)
 export const assetOf = (c?: Clip, p = state().p) => p.assets.find((a) => a.id === c?.asset)
 export const clock = { time: 3.4, observers: new Set<() => void>() }
@@ -163,6 +186,9 @@ function open(p: Project, fresh = false, at?: number) {
     blade: false,
     fit: 1,
     mobile: 'preview',
+    silencePreview: null,
+    pickZoomFocus: false,
+    zoomFocus: [0.5, 0.5],
   })
   select(p.clips[0])
   tick(at ?? (fresh || p.assets[0]?.id === 'coast' ? 3.4 : 0))

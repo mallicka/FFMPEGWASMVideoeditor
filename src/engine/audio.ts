@@ -1,5 +1,16 @@
 import { AudioSampleSink, type Input } from 'mediabunny'
-import { audioOn, clamp, end, gain, sourceAt, type Asset, type Project } from '../model'
+import {
+  audioOn,
+  clamp,
+  duckGainAt,
+  edgeRamp,
+  end,
+  gain,
+  resampleTo16kMono,
+  sourceAt,
+  type Asset,
+  type Project,
+} from '../model'
 import { readFile } from './files'
 import { openInput } from './containers'
 export const rate = 48000
@@ -58,12 +69,17 @@ export async function mix(p: Project, t: number, n: number, speed = 1) {
     if (c.start >= Math.max(t, until) || end(c) < Math.min(t, until) || !audioOn(p, c)) continue
     const a = p.assets.find((a) => a.id === c.asset)
     if (!a?.audio) continue
-    const volume = (p.tracks.find((r) => r.id === c.track)?.gain ?? 100) / 100
+    const track = p.tracks.find((r) => r.id === c.track),
+      volume = (track?.gain ?? 100) / 100
     let last = -1,
-      planes: Float32Array[] = []
+      planes: Float32Array[] = [],
+      duck = 1
+    const ducking = !!track?.autoDuck
     for (let i = 0; i < n; i++) {
-      const local = t + (i * speed) / rate - c.start
+      const absolute = t + (i * speed) / rate,
+        local = absolute - c.start
       if (local < 0 || local >= c.duration) continue
+      if (ducking && (i & 63) === 0) duck = duckGainAt(p, track!, absolute)
       const seconds = sourceAt(c, local),
         idx = Math.floor(seconds / block)
       if (idx < 0 || seconds >= a.duration) continue
@@ -72,7 +88,7 @@ export async function mix(p: Project, t: number, n: number, speed = 1) {
         last = idx
       }
       const j = Math.min(planes[0].length - 1, Math.floor((seconds - idx * block) * rate)),
-        g = gain(c, local) * volume
+        g = gain(c, local) * edgeRamp(c, local) * volume * duck
       out[i * 2] += planes[0][j] * g
       out[i * 2 + 1] += planes[1][j] * g
     }
@@ -81,15 +97,19 @@ export async function mix(p: Project, t: number, n: number, speed = 1) {
   return out
 }
 export async function mono(p: Project) {
-  const c = p.clips[0],
-    output = new Float32Array(Math.ceil(c.duration * 16000))
-  for (let i = 0; i < output.length; i += 16000) {
-    const buf = await mix(p, c.start + i / 16000, rate)
-    for (let j = 0; j < 16000 && j + i < output.length; j++) {
-      let s = 0
-      for (let k = 0; k < 6; k++) s += buf[j * 6 + k]
-      output[i + j] = s / 6
-    }
+  const c = p.clips[0]
+  if (!c) return new Float32Array(0)
+  const need = Math.ceil(c.duration * 16000),
+    total = Math.ceil(c.duration * rate),
+    mono48 = new Float32Array(total)
+  for (let offset = 0; offset < total; offset += rate) {
+    const count = Math.min(rate, total - offset),
+      buf = await mix(p, c.start + offset / rate, rate)
+    for (let j = 0; j < count; j++) mono48[offset + j] = (buf[j * 2] + buf[j * 2 + 1]) / 2
   }
+  const resampled = resampleTo16kMono([mono48], rate)
+  if (resampled.length === need) return resampled
+  const output = new Float32Array(need)
+  output.set(resampled.subarray(0, Math.min(need, resampled.length)))
   return output
 }
