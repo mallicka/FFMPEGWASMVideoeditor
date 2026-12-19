@@ -12,7 +12,7 @@ self.onmessage = async ({
         for (let j = i; j < Math.min(i + 320, data.length); j++) sum += data[j] ** 2
         rms.push(Math.sqrt(sum / 320))
       }
-      self.postMessage({ ranges: findPauses(rms, 0.02, 10 ** (threshold / 20), min) })
+      self.postMessage({ ranges: findPauses(rms, 0.02, 10 ** (threshold / 20), min, 0) })
       return
     }
     const { pipeline, env } = await import('@huggingface/transformers')

@@ -88,7 +88,7 @@ test('a freeze frame holds independent of local time', () => {
 })
 test('silence ignores short gaps and preserves speech margins', () => {
   const a = [0.2, 0, 0.2, ...Array(6).fill(0), 0.2]
-  const r = findPauses(a, 0.1, 0.01, 0.5)
+  const r = findPauses(a, 0.1, 0.01, 0.5, 0.06)
   assert.equal(r.length, 1)
   assert.ok(Math.abs(r[0][0] - 0.36) < 1e-6)
   assert.ok(Math.abs(r[0][1] - 0.84) < 1e-6)

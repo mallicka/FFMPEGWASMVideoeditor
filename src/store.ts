@@ -43,6 +43,14 @@ type State = {
   convert?: Asset
   mobile: 'library' | 'preview' | 'inspector'
   ready: boolean
+  silencePreview: {
+    clipId: string
+    rawRanges: [number, number][]
+    ranges: [number, number][]
+    paddingMs: number
+  } | null
+  pickZoomFocus: boolean
+  zoomFocus: [number, number]
 }
 const sample = demo()
 export const useStore = create<State>(() => ({
@@ -65,6 +73,9 @@ export const useStore = create<State>(() => ({
   volume: 1,
   mobile: 'preview',
   ready: false,
+  silencePreview: null,
+  pickZoomFocus: false,
+  zoomFocus: [0.5, 0.5],
 }))
 export const state = useStore.getState,
   ui = useStore.setState
@@ -163,6 +174,9 @@ function open(p: Project, fresh = false, at?: number) {
     blade: false,
     fit: 1,
     mobile: 'preview',
+    silencePreview: null,
+    pickZoomFocus: false,
+    zoomFocus: [0.5, 0.5],
   })
   select(p.clips[0])
   tick(at ?? (fresh || p.assets[0]?.id === 'coast' ? 3.4 : 0))

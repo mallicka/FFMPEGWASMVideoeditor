@@ -1082,7 +1082,7 @@ nav button.on svg {
   height: 100%;
   flex-direction: column;
   min-width: 0;
-  --gutter: 154px;
+  --gutter: 212px;
 }
 .toolbar {
   padding: 0 17px;
@@ -1146,17 +1146,21 @@ nav button.on svg {
 }
 .trackhead > svg {
   color: #555961;
-  margin-right: 6px;
-  width: 15px;
+  margin-right: 5px;
+  width: 14px;
+  flex-shrink: 0;
 }
 .trackhead span {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 580;
 }
 .trackhead .icon {
-  width: 19px;
+  width: 20px;
   height: 24px;
+  flex-shrink: 0;
   color: #767981;
   font-weight: 630;
   font-size: 11px;
@@ -1884,4 +1888,216 @@ kbd {
   header:has(.install) .projecttitle button {
     max-width: calc(100vw - 254px);
   }
+}
+.track.collapsed {
+  height: 32px;
+}
+.track.collapsed.text {
+  height: 32px;
+}
+.track.collapsed .clip {
+  top: 4px;
+  bottom: 4px;
+}
+.track.collapsed .clipname {
+  height: 100%;
+  padding: 0 8px;
+}
+.track.collapsed .strip,
+.track.collapsed .wave,
+.track.collapsed .silence-mark,
+.track.collapsed .fadecurve,
+.track.collapsed .fadebadge {
+  display: none;
+}
+.track.collapsed .clipcontent {
+  flex-direction: row;
+  align-items: center;
+}
+.fadecurve {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  height: 100%;
+  pointer-events: none;
+  color: white;
+  opacity: 0.35;
+  z-index: 1;
+}
+.fadecurve.in {
+  left: 0;
+}
+.fadecurve.out {
+  right: 0;
+}
+.fadecurve path {
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.fade {
+  top: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  z-index: 2;
+}
+.fade.in {
+  cursor: ew-resize;
+}
+.fadebadge {
+  position: absolute;
+  bottom: 4px;
+  font-size: 9px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: rgba(12, 12, 15, 0.78);
+  color: white;
+  pointer-events: none;
+  z-index: 3;
+  font-variant-numeric: tabular-nums;
+}
+.silence-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+  border-left: 1px solid var(--accent);
+  border-right: 1px solid var(--accent);
+  pointer-events: none;
+  z-index: 1;
+  border-radius: 2px;
+}
+.zoom-crosshair {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  pointer-events: none;
+  z-index: 5;
+}
+.zoom-crosshair i {
+  position: absolute;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px #fff;
+}
+.zoom-crosshair .horizontal {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+}
+.zoom-crosshair .vertical {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+}
+.captionlist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 190px;
+  overflow: auto;
+}
+.captioncue {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #fff;
+  cursor: pointer;
+}
+.captioncue.selected {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.captioncue small {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.captioncue input {
+  padding: 4px 6px;
+  font-size: 11.5px;
+  width: 100%;
+}
+.zoomkey {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.mixer-track {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.minimap {
+  position: relative;
+  height: 30px;
+  margin: 0 10px 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--soft);
+  overflow: hidden;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.minimap-clips {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.minimap-clips i {
+  position: absolute;
+  background: #cfe4ff;
+  border-radius: 2px;
+  opacity: 0.9;
+}
+.minimap-clips i.audio {
+  background: #c3efdf;
+}
+.minimap-clips i.text {
+  background: #e5dafa;
+}
+.minimap-window {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 12px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border: 1.5px solid var(--accent);
+  border-radius: 5px;
+  cursor: grab;
+  z-index: 2;
+  box-sizing: border-box;
+}
+.minimap-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  background: var(--accent);
+  border-radius: 3px;
+}
+.minimap-handle.left {
+  left: -1px;
+}
+.minimap-handle.right {
+  right: -1px;
+}
+.minimap-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--ink);
+  pointer-events: none;
+  z-index: 3;
 }

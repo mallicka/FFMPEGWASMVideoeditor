@@ -1,45 +1,33 @@
 import { useEffect, useRef, useState } from 'react'
 import { Captions, Scissors } from 'lucide-react'
-import { clip, ripple, parseSubtitles, subtitles, type Clip, type Project, type Word } from '../model'
-import { assetOf, edit, newTrack, notify, seek, select, selected, state, trackOf, useStore } from '../store'
-function captioned(p: Project) {
-  const track = p.tracks.find((t) => t.name === 'Auto captions')
-  const { tracks, track: row } = track ? { tracks: p.tracks, track } : newTrack('text', p)
-  const clips = p.clips.filter((c) => !c.caption || c.track !== row.id)
-  for (const c of p.clips) {
-    if (!c.words || c.caption) continue
-    let group: Word[] = []
-    const flush = () => {
-      if (!group.length) return
-      const start = group[0].start
-      clips.push(
-        clip(row.id, c.start + start, group.at(-1)!.end - start, {
-          text: group.map((w) => w.text).join(' '),
-          size: p.ratio === '9:16' ? 48 : 80,
-          y: 330,
-          outline: true,
-          caption: true,
-          wordStyle: true,
-          words: group.map((w) => ({ ...w, start: w.start - start, end: w.end - start })),
-        }),
-      )
-      group = []
-    }
-    for (const w of c.words) {
-      if (
-        group.length &&
-        (group.length >= 4 ||
-          group.map((g) => g.text).join(' ').length + w.text.length > 19 ||
-          w.start - group.at(-1)!.end > 0.4)
-      )
-        flush()
-      group.push(w)
-    }
-    flush()
-  }
-  return { tracks: [row, ...tracks.filter((t) => t !== row)], clips }
-}
+import {
+  ripple,
+  parseSubtitles,
+  projectCaptions,
+  subtitles,
+  timecode,
+  type Clip,
+  type Word,
+} from '../model'
+import {
+  assetOf,
+  edit,
+  newTrack,
+  notify,
+  seek,
+  select,
+  selected,
+  state,
+  trackOf,
+  ui,
+  update,
+  useStore,
+} from '../store'
 const filler = (w: Word) => /^(um+|uh+|erm+|ah+|hmm+)[,.!?]*$/i.test(w.text.trim())
+function applyPadding(raw: [number, number][], paddingMs: number): [number, number][] {
+  const pad = Math.max(0, paddingMs) / 1000
+  return raw.map(([a, b]) => [a + pad, b - pad] as [number, number]).filter(([a, b]) => b > a)
+}
 function SubtitleFiles() {
   const p = useStore((s) => s.p)
   const input = useRef<HTMLInputElement>(null)
@@ -86,21 +74,52 @@ function SubtitleFiles() {
     </div>
   )
 }
+function CaptionList() {
+  const p = useStore((s) => s.p)
+  const id = useStore((s) => s.selected)
+  const cues = p.clips.filter((c) => c.caption).sort((a, b) => a.start - b.start)
+  if (!cues.length) return null
+  return (
+    <div>
+      <h4>Captions · {cues.length}</h4>
+      <div className="captionlist">
+        {cues.map((cue) => (
+          <div
+            key={cue.id}
+            className={'captioncue' + (cue.id === id ? ' selected' : '')}
+            onClick={() => {
+              select(cue)
+              seek(cue.start)
+            }}
+          >
+            <small>{timecode(cue.start, p.fps, true)}</small>
+            <input
+              aria-label="Caption text"
+              value={cue.text || ''}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => update(cue, { text: e.target.value, wordStyle: false }, 'captiontext')}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
 export function Speech() {
   const p = useStore((s) => s.p),
     c = useStore(selected),
+    preview = useStore((s) => s.silencePreview),
     a = assetOf(c)
   const [status, message] = useState(''),
     [threshold, db] = useState(-38),
     [minimum, ms] = useState(0.5),
-    [ranges, set] = useState<number[][]>([])
+    [paddingMs, setPaddingMs] = useState(100)
   const worker = useRef<Worker | null>(null)
   const stop = () => {
     worker.current?.terminate()
     message('')
   }
   useEffect(() => {
-    set([])
     return () => worker.current?.terminate()
   }, [c?.id])
   useEffect(() => {
@@ -110,6 +129,7 @@ export function Speech() {
     return (
       <>
         <SubtitleFiles />
+        <CaptionList />
         <p>
           Select an unlocked video or audio clip with sound to transcribe speech, cut filler words or remove
           pauses.
@@ -136,15 +156,28 @@ export function Speech() {
         return
       }
       if (data.ranges) {
-        set(data.ranges)
-        if (!data.ranges.length) notify('No long pauses detected.')
+        const raw = data.ranges as [number, number][]
+        if (!raw.length) {
+          notify('No long pauses detected.')
+          ui({ silencePreview: null })
+          return
+        }
+        ui({
+          silencePreview: {
+            clipId: source.id,
+            rawRanges: raw,
+            ranges: applyPadding(raw, paddingMs),
+            paddingMs,
+          },
+        })
         return
       }
       if (!data.words.length) {
         notify('No speech detected')
         return
       }
-      edit(captioned({ ...p, clips: p.clips.map((x) => (x === source ? { ...x, words: data.words } : x)) }))
+      const next = { ...p, clips: p.clips.map((x) => (x === source ? { ...x, words: data.words } : x)) }
+      edit(projectCaptions(next))
     }
     w.onerror = (e) => {
       stop()
@@ -162,21 +195,32 @@ export function Speech() {
     .sort((a, b) => a.start - b.start)
     .flatMap((x) => x.words!.map((w) => ({ ...w, start: x.start + w.start, end: x.start + w.end })))
   const cut = (cuts: number[][], absolute = false) => {
+    if (!cuts.length) return
     const offset = absolute ? 0 : c.start
     let next = p
-    for (const [from, to] of [...cuts].reverse()) next = ripple(next, offset + from, offset + to)
-    edit(c.words ? { ...next, ...captioned(next) } : next)
-    set([])
-    seek(offset + cuts[0][0])
+    for (const [from, to] of [...cuts].sort((a, b) => b[0] - a[0]))
+      next = ripple(next, offset + from, offset + to)
+    const hasWords = next.clips.some((x) => x.words && !x.caption)
+    edit(hasWords ? { ...next, ...projectCaptions(next) } : next)
+    ui({ silencePreview: null })
+    const first = [...cuts].sort((a, b) => a[0] - b[0])[0]
+    seek(offset + first[0])
     select(
       state().p.clips.find((x) => x.id === c.id) ??
         state().p.clips.find((x) => x.asset === c.asset && x.track === c.track),
     )
   }
+  const updatePadding = (value: number) => {
+    setPaddingMs(value)
+    if (preview && preview.clipId === c.id)
+      ui({ silencePreview: { ...preview, paddingMs: value, ranges: applyPadding(preview.rawRanges, value) } })
+  }
   const fillers = transcript.filter(filler)
+  const mine = preview && preview.clipId === c.id ? preview : null
   return (
     <>
       <SubtitleFiles />
+      <CaptionList />
       <strong>{a.name}</strong>
       <p>English speech recognition runs locally. Whisper downloads on first use.</p>
       {status ? (
@@ -231,7 +275,6 @@ export function Speech() {
           max="-12"
           value={threshold}
           onChange={(e) => {
-            set([])
             db(+e.target.value)
           }}
         />
@@ -245,20 +288,41 @@ export function Speech() {
           step=".1"
           value={minimum}
           onChange={(e) => {
-            set([])
             ms(+e.target.value)
           }}
+        />
+      </label>
+      <label>
+        Padding · {paddingMs} ms
+        <input
+          type="range"
+          min="0"
+          max="300"
+          step="5"
+          value={paddingMs}
+          onChange={(e) => updatePadding(+e.target.value)}
         />
       </label>
       <button className="outline" disabled={!!status} onClick={() => run(c, 'silence')}>
         Detect pauses
       </button>
-      {!!ranges.length && (
+      {mine && (
         <>
-          <p>Remove {ranges.reduce((n, r) => n + r[1] - r[0], 0).toFixed(2)}s from all unlocked tracks.</p>
-          <button className="dark" onClick={() => cut(ranges)}>
+          <p>
+            {mine.ranges.length
+              ? 'Pause preview: ' +
+                mine.ranges.length +
+                ' pauses · ' +
+                mine.ranges.reduce((n, r) => n + r[1] - r[0], 0).toFixed(2) +
+                's to cut from all unlocked tracks.'
+              : 'Padding removes every pause. Lower the padding to preview cuts.'}
+          </p>
+          <button className="dark" disabled={!mine.ranges.length} onClick={() => cut(mine.ranges)}>
             <Scissors />
-            Cut {ranges.length} pauses
+            Apply Cuts ({mine.ranges.length})
+          </button>
+          <button className="outline" onClick={() => ui({ silencePreview: null })}>
+            Clear
           </button>
         </>
       )}

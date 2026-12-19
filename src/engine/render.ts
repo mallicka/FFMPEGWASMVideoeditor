@@ -5,10 +5,15 @@ import {
   fitSize,
   lengthOf,
   sourceAt,
+  trackVisible,
   valueAt,
+  wordAnimState,
+  zoomTransformAt,
   type Project,
   type Clip,
   type Asset,
+  type Word,
+  type CaptionPreset,
 } from '../model'
 import { readFile } from './files'
 import { openInput } from './containers'
@@ -62,6 +67,12 @@ async function getFrame(s: Source, time: number) {
   return frame?.canvas as OffscreenCanvas | undefined
 }
 type Ctx = OffscreenCanvasRenderingContext2D
+function synthWords(text: string, duration: number): Word[] {
+  const tokens = text.trim().split(/\s+/).filter(Boolean)
+  if (!tokens.length) return []
+  const each = Math.max(0.001, duration / tokens.length)
+  return tokens.map((token, i) => ({ text: token, start: i * each, end: (i + 1) * each }))
+}
 function title(ctx: Ctx, c: Clip, t: number, w: number, h: number) {
   const size = (c.size * h) / 1080
   ctx.font =
@@ -74,6 +85,13 @@ function title(ctx: Ctx, c: Clip, t: number, w: number, h: number) {
   ctx.textAlign = 'center'
   ctx.letterSpacing = ((c.tracking || 0) * h) / 1080 + 'px'
   const lines = (c.text || '').split('\n')
+  const preset: CaptionPreset = c.captionPreset ?? (c.wordStyle ? 'pop' : 'static')
+  const words = c.words?.length
+    ? c.words
+    : preset !== 'static' && c.text?.trim()
+      ? synthWords(c.text, c.duration)
+      : undefined
+  const wordMode = !!words?.length && (!!c.wordStyle || preset !== 'static')
   const widths = lines.map((s) => ctx.measureText(s).width)
   const width = Math.max(...widths)
   // Keep title presets readable when switching from landscape to a short.
@@ -99,29 +117,72 @@ function title(ctx: Ctx, c: Clip, t: number, w: number, h: number) {
   ctx.lineJoin = 'round'
   ctx.lineWidth = size * 0.09
   ctx.strokeStyle = 'black'
-  for (const [i, line] of lines.entries()) {
-    const y = (i - (lines.length - 1) / 2) * size * 1.15
-    let x = (width - widths[i]) * (c.align === 'left' ? -0.5 : c.align === 'right' ? 0.5 : 0)
-    if (c.wordStyle && c.words) {
-      x = -widths[i] / 2
-      for (const word of c.words) {
+  const highlight = c.highlightColor || '#ffdf36'
+  if (wordMode && words) {
+    const lineTokens = lines.map((line) => line.trim().split(/\s+/).filter(Boolean))
+    const matches = lineTokens.reduce((n, l) => n + l.length, 0) === words.length
+    const rows: Word[][] = []
+    if (matches) {
+      let at = 0
+      for (const tokens of lineTokens) {
+        rows.push(words.slice(at, at + tokens.length))
+        at += tokens.length
+      }
+    } else rows.push(words)
+    const space = ctx.measureText(' ').width
+    for (const [i, row] of rows.entries()) {
+      if (!row.length) continue
+      const y = (i - (rows.length - 1) / 2) * size * 1.15
+      const len = row.map((word) => ctx.measureText(word.text.trim()).width)
+      const total = len.reduce((n, n2) => n + n2, 0) + space * (row.length - 1)
+      let x =
+        c.align === 'left'
+          ? -width / 2
+          : c.align === 'right'
+            ? width / 2 - total
+            : -total / 2
+      for (const [j, word] of row.entries()) {
         const text = word.text.trim(),
-          len = ctx.measureText(text).width,
-          active = t >= word.start && t <= word.end
+          st = wordAnimState(preset, t, word),
+          cx = x + len[j] / 2
+        if (preset === 'pill' && st.pillAlpha > 0) {
+          ctx.save()
+          ctx.globalAlpha *= st.pillAlpha * 0.85
+          ctx.fillStyle = highlight
+          const padX = size * 0.16,
+            padY = size * 0.12
+          ctx.beginPath()
+          ctx.roundRect(
+            cx - len[j] / 2 - padX,
+            y - size * 0.55 - padY,
+            len[j] + padX * 2,
+            size * 1.1 + padY * 2,
+            size * 0.24,
+          )
+          ctx.fill()
+          ctx.restore()
+        }
         ctx.save()
-        ctx.translate(x + len / 2, y)
-        ctx.scale(active ? 1.08 : 1, active ? 1.08 : 1)
-        ctx.fillStyle = active ? '#ffdf36' : c.color
+        ctx.translate(cx, y)
+        if (st.scale !== 1) ctx.scale(st.scale, st.scale)
+        let fill = c.color
+        if (preset === 'fill' && (st.spoken || st.active)) fill = highlight
+        else if (preset === 'pop' && st.active) fill = highlight
+        ctx.fillStyle = fill
         if (c.outline) ctx.strokeText(text, 0, 0)
         ctx.fillText(text, 0, 0)
         ctx.restore()
-        x += len + ctx.measureText(' ').width
+        x += len[j] + space
       }
-    } else {
-      ctx.fillStyle = c.color
-      if (c.outline) ctx.strokeText(line, x, y)
-      ctx.fillText(line, x, y)
     }
+    return [width * shrink, size * rows.length * 1.22 * shrink]
+  }
+  for (const [i, line] of lines.entries()) {
+    const y = (i - (lines.length - 1) / 2) * size * 1.15
+    const x = (width - widths[i]) * (c.align === 'left' ? -0.5 : c.align === 'right' ? 0.5 : 0)
+    ctx.fillStyle = c.color
+    if (c.outline) ctx.strokeText(line, x, y)
+    ctx.fillText(line, x, y)
   }
   return [width * shrink, size * lines.length * 1.22 * shrink]
 }
@@ -183,6 +244,13 @@ export async function renderer(canvas: OffscreenCanvas, preview = false) {
             const src = await getFrame(await source(a), clamp(sourceAt(c, local), 0, a.duration - 0.0001))
             if (!src) return
             const [cw, ch] = fitSize(c, a, w, h)
+            const zoom = zoomTransformAt(c, local)
+            if (zoom.scale > 1) {
+              const fx = (zoom.focusX - 0.5) * cw,
+                fy = (zoom.focusY - 0.5) * ch
+              ctx.translate(-fx * zoom.scale, -fy * zoom.scale)
+              ctx.scale(zoom.scale, zoom.scale)
+            }
             const [l, top, r, b] = c.crop.map((n) => n / 100)
             ctx.beginPath()
             ctx.rect(cw * (l - 0.5), ch * (top - 0.5), cw * (1 - l - r), ch * (1 - top - b))
@@ -197,7 +265,7 @@ export async function renderer(canvas: OffscreenCanvas, preview = false) {
       ctx.fillStyle = p.bg
       ctx.fillRect(0, 0, w, h)
       for (const tr of [...p.tracks].reverse()) {
-        if (tr.hidden || tr.type === 'audio') continue
+        if (!trackVisible(p, tr)) continue
         const row = p.clips.filter((c) => c.track === tr.id)
         for (const c of row) {
           if (t < c.start || t >= end(c)) continue

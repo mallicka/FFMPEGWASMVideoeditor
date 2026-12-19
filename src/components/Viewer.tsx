@@ -64,7 +64,7 @@ function geometry(c: Clip, t: number, w: number, h: number) {
   }
 }
 export function Viewer() {
-  const { p, fit, rate, showBox, volume } = useStore(),
+  const { p, fit, rate, showBox, volume, pickZoomFocus, zoomFocus } = useStore(),
     c = selected()
   const canvas = useRef<HTMLCanvasElement>(null),
     area = useRef<HTMLDivElement>(null),
@@ -157,6 +157,21 @@ export function Viewer() {
     )
   }
   function hit(e: PointerEvent) {
+    if (pickZoomFocus) {
+      const rect = canvas.current!.getBoundingClientRect()
+      const x = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1),
+        y = clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1)
+      const clip = selected()
+      const local = clip ? clamp(clock.time - clip.start, 0, clip.duration) : 0
+      const key = clip?.zoomKeys?.find((k) => local >= k.time && local <= k.time + k.duration)
+      if (clip && key)
+        update(clip, {
+          zoomKeys: clip.zoomKeys!.map((k) => (k.id === key.id ? { ...k, x, y } : k)),
+        })
+      ui({ zoomFocus: [x, y], pickZoomFocus: false })
+      e.stopPropagation()
+      return
+    }
     const rect = canvas.current!.getBoundingClientRect()
     for (const tr of p.tracks)
       for (const clip of p.clips.filter((x) => x.track === tr.id && active(x)).reverse()) {
@@ -244,6 +259,16 @@ export function Viewer() {
       <div className="stage" ref={area} onPointerDown={() => ui({ showBox: false })}>
         <div className="frame" style={{ width: w, height: h }}>
           <canvas ref={canvas} aria-label="Video preview" onPointerDown={hit} />
+          {pickZoomFocus && (
+            <div
+              className="zoom-crosshair"
+              aria-label="Zoom focus point"
+              style={{ left: zoomFocus[0] * 100 + '%', top: zoomFocus[1] * 100 + '%' }}
+            >
+              <i className="horizontal" />
+              <i className="vertical" />
+            </div>
+          )}
           {showBox && !rate && c && active(c) && (
             <>
               {box(c)}
