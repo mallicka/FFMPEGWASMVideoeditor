@@ -63,6 +63,7 @@ import {
   useStore,
 } from '../store'
 import { Button, drag, useSize } from './common'
+import { notePosition } from '../review'
 import { Wave } from './Library'
 
 export function Timeline() {
@@ -540,6 +541,27 @@ export function Timeline() {
                   </span>
                 )
               })}
+              {p.notes
+                ?.filter((n) => !n.resolved)
+                .map((n) => {
+                  const t = notePosition(p, n)
+                  return t == null ? null : (
+                    <button
+                      key={n.id}
+                      title={n.text}
+                      aria-label={'Review note: ' + n.text}
+                      className="note-pin"
+                      style={{ left: t * px }}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={() => {
+                        seek(t)
+                        ui({ review: 'Notes', mobile: 'inspector' })
+                      }}
+                    >
+                      ●
+                    </button>
+                  )
+                })}
               {p.markers.map((m) => (
                 <button
                   key={m}
@@ -558,10 +580,7 @@ export function Timeline() {
             <div
               key={t.id}
               className={
-                'track ' +
-                t.type +
-                (t.collapsed ? ' collapsed' : '') +
-                (t.hidden || t.locked ? ' dim' : '')
+                'track ' + t.type + (t.collapsed ? ' collapsed' : '') + (t.hidden || t.locked ? ' dim' : '')
               }
             >
               <div className="trackhead row">
@@ -666,8 +685,7 @@ export function Timeline() {
                   className={tr.type}
                   style={{
                     left: (x.start / Math.max(0.0001, mapDuration)) * 100 + '%',
-                    width:
-                      Math.max(0.4, (x.duration / Math.max(0.0001, mapDuration)) * 100) + '%',
+                    width: Math.max(0.4, (x.duration / Math.max(0.0001, mapDuration)) * 100) + '%',
                     top: (ti / Math.max(1, p.tracks.length)) * 100 + '%',
                     height: 100 / Math.max(1, p.tracks.length) - 2 + '%',
                   }}

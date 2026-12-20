@@ -22,6 +22,9 @@ export const panels = ['Media', 'Audio', 'Text', 'Captions', 'Transitions', 'Fil
 export type Panel = (typeof panels)[number]
 export type Modal = 'projects' | 'export' | 'shortcuts' | 'record' | 'convert' | null
 type State = {
+  review?: 'Notes' | 'Assistant' | 'History'
+  lastDecision?: { id: string; accepted: boolean; rollbackId?: string }
+  proposal?: { id: string; label: string; base: Project; draft: Project; steps: string[] }
   p: Project
   selected?: string
   history: Project[]
@@ -176,6 +179,9 @@ function open(p: Project, fresh = false, at?: number) {
   ui({
     p,
     ready: true,
+    review: undefined,
+    proposal: undefined,
+    lastDecision: undefined,
     modal: null,
     history: [],
     future: [],
@@ -254,7 +260,7 @@ export function undo(redo = false) {
   if (!next) return
   group = ''
   ui({
-    p: next,
+    p: next.notes === p.notes ? next : { ...next, notes: p.notes },
     history: redo ? [...history, p] : history.slice(0, -1),
     future: redo ? future.slice(0, -1) : [...future, p],
     rate: 0,

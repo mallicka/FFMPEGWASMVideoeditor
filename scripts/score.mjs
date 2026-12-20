@@ -6,7 +6,7 @@ const waves = []
 let seed = 4321
 const noise = () => (seed = Math.imul(seed, 16807) >>> 0) / 2147483648 - 1
 function sound(name, seconds, sample) {
-  const n = rate * seconds,
+  const n = Math.round(rate * seconds),
     b = Buffer.alloc(44 + n * 2)
   b.write('RIFF')
   b.writeUInt32LE(b.length - 8, 4)
@@ -90,5 +90,42 @@ sound(
   0.5,
   (t) => 0.36 * Math.sign(sin(100 + 90 * Math.round((t * 22) % 3), t)) * ((t * 18) % 1 > 0.3),
 )
+
+// Short tactile cues, tonal notifications and longer transitions.
+const tick = (t, f) => (t < 0 ? 0 : (0.68 * sin(f, t) + 0.34 * noise()) * Math.exp(-88 * t))
+sound('click', 0.24, (t) => tick(t, 1550) + 0.42 * tick(t - 0.048, 960))
+sound('toggle', 0.32, (t) => tick(t, 680) + tick(t - 0.085, 1290))
+sound('typing', 0.9, (t) =>
+  [0, 0.08, 0.19, 0.32, 0.39, 0.55, 0.69].reduce((v, a, i) => v + tick(t - a, 510 + 137 * (i % 4)), 0),
+)
+sound('knock', 0.8, (t) =>
+  [0, 0.22].reduce(
+    (v, a) => (t < a ? v : v + sin(184, t - a) * Math.exp(-32 * (t - a)) + 0.3 * tick(t - a, 430)),
+    0,
+  ),
+)
+sound('bubble', 0.42, (t) => 0.75 * sin(370 + 2150 * t, t) * Math.exp(-14 * t))
+sound('error', 0.55, (t) => 0.48 * sin(t < 0.16 ? 294 : 220, t) * Math.exp(-7 * (t < 0.16 ? t : t - 0.16)))
+sound('send', 0.52, (t) => 0.6 * sin(550 + 930 * t, t) * Math.exp(-8 * t))
+sound('incoming', 1, (t) => 0.5 * pluck(880, t) + (t > 0.1 ? 0.36 * pluck(1175, t - 0.1) : 0))
+sound('sparkle', 1.4, (t) =>
+  [1046, 1568, 2093, 2637, 3136].reduce(
+    (v, f, i) => (t > i * 0.064 ? v + 0.22 * pluck(f, t - i * 0.064) : v),
+    0,
+  ),
+)
+sound('complete', 1.6, (t) =>
+  [392, 494, 587, 784].reduce((v, f, i) => (t > i * 0.13 ? v + 0.3 * pluck(f, t - i * 0.13) : v), 0),
+)
+sound('rewind', 0.7, (t) => 0.35 * sin(1420 - 820 * t, t) * Math.sin(t * 48) ** 2)
+sound('swipe', 0.48, (t) => (smooth = 0.68 * smooth + 0.32 * noise()) * Math.sin((Math.PI * t) / 0.48) ** 5)
+sound('reverse', 1.2, (t) => (smooth = 0.82 * smooth + 0.18 * noise()) * t * t * 1.6)
+sound('drop', 1.25, (t) => 0.8 * sin(52 + 130 * Math.exp(-10 * t), t) * Math.exp(-4 * t))
+sound(
+  'drum',
+  0.72,
+  (t) => 0.72 * sin(107 + 50 * Math.exp(-32 * t), t) * Math.exp(-9 * t) + noise() * 0.32 * Math.exp(-29 * t),
+)
+sound('tape', 0.84, (t) => 0.48 * sin(460 - 270 * t, t) * (1 - t) + noise() * 0.04)
 
 writeFileSync('src/wave.json', JSON.stringify(waves))

@@ -10,6 +10,22 @@ export const sounds: Asset[] = [
   'Rise',
   'Success',
   'Glitch',
+  'Click',
+  'Toggle',
+  'Typing',
+  'Knock',
+  'Bubble',
+  'Error',
+  'Send',
+  'Incoming',
+  'Sparkle',
+  'Complete',
+  'Rewind',
+  'Swipe',
+  'Reverse',
+  'Drop',
+  'Drum',
+  'Tape',
 ].map((name, i) => ({
   id: 'sound' + i,
   name: name + '.wav',
@@ -17,7 +33,10 @@ export const sounds: Asset[] = [
   audio: true,
   width: 0,
   height: 0,
-  duration: [32, 1, 0.35, 1.5, 0.5, 2, 2, 1, 0.5][i],
+  duration: [
+    32, 1, 0.35, 1.5, 0.5, 2, 2, 1, 0.5, 0.24, 0.32, 0.9, 0.8, 0.42, 0.55, 0.52, 1, 1.4, 1.6, 0.7, 0.48, 1.2,
+    1.25, 0.72, 0.84,
+  ][i],
   wave: wave[i],
   size: 0,
   url: '/demo/' + (i ? name.toLowerCase() : 'pacific') + '.wav',
@@ -32,7 +51,9 @@ export function demo() {
     audio: false,
     width: i ? 832 : 1440,
     height: i ? 468 : 810,
-    duration: [9, 7, 6, 8, 8][i],
+    duration: [
+      9, 7, 6, 8, 8, 0.24, 0.32, 0.9, 0.8, 0.42, 0.55, 0.52, 1, 1.4, 1.6, 0.7, 0.48, 1.2, 1.25, 0.72, 0.84,
+    ][i],
     size: 0,
     url: '/demo/' + id + '.webm',
     thumb: '/demo/' + id + '.jpg',
@@ -40,10 +61,18 @@ export function demo() {
   p.assets = [...videos, sounds[0]]
   let t = 0
   p.clips = videos.map((a, i) => {
-    const c = clip('video', t, [7.5, 5.5, 4.5, 6.5, 6][i], {
-      asset: a.id,
-      transition: (['None', 'Dissolve', 'Slide left', 'Dissolve', 'Dip to black'] as const)[i],
-    })
+    const c = clip(
+      'video',
+      t,
+      [
+        7.5, 5.5, 4.5, 6.5, 6, 0.24, 0.32, 0.9, 0.8, 0.42, 0.55, 0.52, 1, 1.4, 1.6, 0.7, 0.48, 1.2, 1.25,
+        0.72, 0.84,
+      ][i],
+      {
+        asset: a.id,
+        transition: (['None', 'Dissolve', 'Slide left', 'Dissolve', 'Dip to black'] as const)[i],
+      },
+    )
     t += c.duration
     return c
   })

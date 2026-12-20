@@ -106,7 +106,7 @@ function videoAsset(id = 'v', duration = 10) {
   }
 }
 
-test('registers all 15 tools with schemas, annotations, and a shared abort signal', () => {
+test('registers all 20 tools with schemas, annotations, and a shared abort signal', () => {
   const mock = mockContext()
   g.document.modelContext = mock.modelContext
   const controller = webmcp.registerCutroomWebMCP()
@@ -117,19 +117,24 @@ test('registers all 15 tools with schemas, annotations, and a shared abort signa
   assert.deepEqual(names, [
     'add_motion_graphic',
     'add_overlay_or_broll',
+    'add_sound_effect',
     'add_zoom_keyframes',
     'apply_transition',
     'edit_captions',
+    'edit_transaction',
     'enhance_audio',
     'export_project',
     'export_video',
     'generate_captions',
+    'get_review_state',
     'get_timeline_state',
     'import_media',
     'remove_pauses',
+    'review_note',
     'ripple_delete_range',
     'seek_and_preview',
     'split_and_trim_clip',
+    'timeline_version',
   ])
   for (const { def, options } of mock.calls) {
     assert.equal(typeof def.description, 'string')
@@ -920,4 +925,108 @@ test('archive round trip keeps edits and media, assigns fresh IDs and rejects tr
   assert.equal(restored.clips[0].asset, restored.assets[0].id)
   assert.equal(restored.clips[0].transition, 'Wipe')
   assert.equal(stored.get(restored.assets[0].id)?.size, 3)
+})
+
+test('transaction isolates invalid and stale work; accepted batches undo together and restore across edits', async () => {
+  const { decide, revision } = await import('../src/review.ts')
+  const p = blank('test')
+  const c = clip('video', 0, 6, { asset: 'v' })
+  p.assets = [videoAsset('v', 6)]
+  p.clips = [c]
+  reset(p)
+  const { tools, modelContext } = mockContext()
+  webmcp.registerCutroomWebMCP({ modelContext })
+  const steps = [
+    { tool: 'apply_transition', args: { clipId: c.id, transition: 'Wipe' } },
+    { tool: 'add_sound_effect', args: { name: 'Click', start: 1 } },
+  ]
+  const cmd = { label: 'Click and wipe', revision: revision(p), steps }
+  await runError(tools, 'edit_transaction', {
+    ...cmd,
+    steps: [...steps, { tool: 'export_project', args: {} }],
+  })
+  await runError(tools, 'edit_transaction', {
+    ...cmd,
+    steps: [...steps, { tool: 'add_sound_effect', args: { name: 'Missing', start: 2 } }],
+  })
+  assert.equal(store.state().p, p)
+  assert.equal(store.state().history.length, 0)
+  const { parsed } = await run(tools, 'edit_transaction', cmd)
+  assert.equal(store.state().p, p)
+  assert.equal(store.state().proposal?.draft.clips.length, 2)
+  store.edit({ bg: '#abcdef' })
+  assert.throws(() => decide(parsed.proposalId, true), /changed/)
+  decide(parsed.proposalId, false)
+  await runError(tools, 'edit_transaction', cmd)
+  const result = await run(tools, 'edit_transaction', { ...cmd, revision: revision(store.state().p) })
+  const rollbackId = decide(result.parsed.proposalId, true)
+  const review = await run(tools, 'get_review_state', { sinceVersion: rollbackId })
+  assert.equal(review.parsed.lastDecision.accepted, true)
+  assert.equal(review.parsed.lastDecision.id, result.parsed.proposalId)
+  assert.equal(review.parsed.changes.clips.added.length, 1)
+  assert.deepEqual(review.parsed.changes.clips.changed[0].fields, ['transition', 'transitionTime'])
+  assert.equal(store.state().p.clips.length, 2)
+  assert.equal(store.state().p.clips[0].transition, 'Wipe')
+  assert.equal(store.state().history.length, 2)
+  store.undo()
+  assert.equal(store.state().p.clips.length, 1)
+  assert.equal(store.state().p.clips[0].transition, 'None')
+  store.undo(true)
+  await run(tools, 'timeline_version', { restoreId: rollbackId, revision: revision(store.state().p) })
+  assert.equal(store.state().p.clips.length, 1)
+  assert.equal(store.state().p.bg, '#abcdef')
+  assert.equal(store.state().p.versions?.length, 2)
+})
+
+test('notes follow the source through a ripple and survive undo', async () => {
+  const { postNote, notePosition, resolveNote } = await import('../src/review.ts')
+  const p = blank('notes')
+  p.assets = [videoAsset('v', 9)]
+  p.clips = [clip('video', 0, 9, { asset: 'v' })]
+  reset(p)
+  const note = postNote('Later', 6)
+  const { tools, modelContext } = mockContext()
+  webmcp.registerCutroomWebMCP({ modelContext })
+  await run(tools, 'ripple_delete_range', { startSec: 1, endSec: 3 })
+  assert.equal(notePosition(store.state().p, note), 4)
+  resolveNote(note.id, true)
+  store.undo()
+  assert.equal(notePosition(store.state().p, note), 6)
+  assert.equal(store.state().p.notes?.[0].resolved, true)
+})
+
+test('local assistant cannot choose arbitrary tools or override the selected clip', async () => {
+  const { planSteps } = await import('../src/assistant.ts')
+  const c = clip('video', 10, 5)
+  assert.throws(() => planSteps([{ action: 'export_video' }], c, 10))
+  const [step] = planSteps([{ action: 'zoom', clipId: 'other', at: 12 }], c, 10)
+  assert.deepEqual(step.args, {
+    clipId: c.id,
+    keyframes: [{ time: 2, duration: 2, scale: 1.5, x: 0.5, y: 0.5 }],
+  })
+})
+
+test('all built-in sounds have playable sample lengths, nonempty waveforms and stable identifiers', async () => {
+  const { sounds } = await import('../src/demo.ts')
+  const { readFileSync } = await import('node:fs')
+  assert.equal(new Set(sounds.map((s) => s.id)).size, 25)
+  for (const a of sounds) {
+    const wav = readFileSync('public' + a.url)
+    assert.equal(wav.readUInt32LE(40), wav.length - 44)
+    assert.equal((wav.length - 44) / wav.readUInt32LE(28), a.duration)
+    assert.ok(Math.max(...a.wave!) > 0.05, a.name)
+  }
+})
+test('archive remaps pinned sources and version clips alongside media', async () => {
+  const { packProject, unpackProject } = await import('../src/engine/archive.ts')
+  const { checkpoint, postNote, notePosition } = await import('../src/review.ts')
+  const p = blank('backup')
+  p.assets = [{ ...videoAsset('v', 6), url: 'data:video/mp4;base64,AQID' }]
+  p.clips = [clip('video', 0, 6, { asset: 'v' })]
+  reset(p)
+  postNote('Zoom', 2)
+  checkpoint('Start')
+  const restored = await unpackProject(await packProject(store.state().p), async () => {})
+  assert.equal(restored.versions![0].timeline.clips[0].asset, restored.assets[0].id)
+  assert.equal(notePosition(restored, restored.notes![0]), 2)
 })

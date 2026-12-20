@@ -26,6 +26,7 @@ import { importFiles, proxies } from './engine/import'
 import { Button, drag } from './components/common'
 import { Rail, Library } from './components/Library'
 import { Viewer } from './components/Viewer'
+import { Review, ReviewButton } from './components/Review'
 import { Inspector } from './components/Inspector'
 import { Timeline } from './components/Timeline'
 import { Dialogs } from './components/Dialogs'
@@ -36,7 +37,7 @@ import '@fontsource/yesteryear/latin-400.css'
 import '@fontsource/anton/latin-400.css'
 import './style.css'
 export default function App() {
-  const { p, ready, notice, saved, history, future, modal: dialog, mobile } = useStore()
+  const { p, review, ready, notice, saved, history, future, modal: dialog, mobile } = useStore()
   const [size, height] = useState(0),
     [over, dragging] = useState(false)
   const depth = useRef(0)
@@ -151,6 +152,7 @@ export default function App() {
         </div>
         <div className="grow" />
         <InstallButton />
+        <ReviewButton />
         <Button label="Undo (⌘ Z)" disabled={!history.length} onClick={() => undo()}>
           <Undo2 />
         </Button>
@@ -170,7 +172,8 @@ export default function App() {
         <Rail />
         <Library />
         <Viewer />
-        <Inspector />
+        {!review && <Inspector />}
+        <Review key={p.id} />
         <div className="mobile-tabs">
           {(['library', 'preview', 'inspector'] as const).map((t) => (
             <button key={t} className={mobile === t ? 'on' : ''} onClick={() => ui({ mobile: t })}>

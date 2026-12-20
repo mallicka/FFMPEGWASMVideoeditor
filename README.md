@@ -70,7 +70,7 @@ Mod means Command on macOS or Ctrl on Windows and Linux.
 
 ## WebMCP (Browser AI Agent Tools)
 
-When the browser provides `document.modelContext`, Cutroom registers fifteen semantic tools for browser AI agents. Registration uses the standard `registerTool` API with an `AbortSignal` and cleans up on unmount. When the API is unavailable, Cutroom does nothing.
+When the browser provides `document.modelContext`, Cutroom registers twenty semantic tools for browser AI agents. Registration uses the standard `registerTool` API with an `AbortSignal` and cleans up on unmount. When the API is unavailable, Cutroom does nothing.
 
 | Tool | Annotations | Purpose |
 | --- | --- | --- |
@@ -89,6 +89,25 @@ When the browser provides `document.modelContext`, Cutroom registers fifteen sem
 | `add_motion_graphic` | `consequentialHint` | Animate text or an image asset on a new layer using pop, rise or fade. |
 | `enhance_audio` | `consequentialHint` | Set gain from the isolated stereo sample peak (default −2 dB, max 200% gain) and optional fadeIn/fadeOut in seconds. Existing volume automation is protected. |
 | `export_project` | `consequentialHint` | Download an editable .cutroom project with original media. |
+| `get_review_state` | `readOnlyHint` | Read review notes, revision, versions, pending proposal, last decision and sound names. Optional sinceVersion returns changed clip and track fields. |
+| `review_note` | `consequentialHint` | Add a timestamped note or mark one resolved or reopened. |
+| `edit_transaction` | `consequentialHint` | Validate up to 40 timeline operations on a draft and propose or commit them together. |
+| `timeline_version` | `consequentialHint` | Save a named checkpoint or restore a cut using restoreId. |
+| `add_sound_effect` | `consequentialHint` | Place a built-in effect by name and timeline second. Volume defaults to 35%. |
+
+### Human and agent review
+
+Use one visible editor tab for both participants. The installed PWA is optional. An external agent needs access to the actual running tab. A separate browser profile has its own local projects. Avoid simultaneous edits from multiple windows. To switch browsers, download a .cutroom file from Review → History and import it in the other browser.
+
+1. Select a media clip and pin a note in Review → Notes. The source timestamp follows trims, splits and ripple edits. Removed footage can leave detached notes. Repeated uses of the same source can be ambiguous. Without selected media a note stays at its timeline time. Use Ask AI to prefill a local request or Copy brief to share open feedback manually.
+2. The agent reads get_review_state and get_timeline_state in the same tab. Use timeline_version with the current revision and a label to checkpoint before a manual pass. Re-read the revision after changes. Pass sinceVersion to compare against that checkpoint.
+3. Submit edit_transaction with the revision, label and ordered steps. Example steps are `[{"tool":"add_sound_effect","args":{"name":"Click","start":1}},{"tool":"add_motion_graphic","args":{"text":"Welcome","start":1,"duration":2}}]`. Default proposals show a scrub preview in Review → Assistant. Apply once or discard. Draft preview is visual only. Stale proposals cannot be accepted. A single undo reverses the accepted batch.
+4. Poll get_review_state during an active review for lastDecision and notes. No external agent is automatically awakened. Pending proposals, the last decision and local chat are session-only. Notes and the latest 20 timeline checkpoints persist with the project. Restoring a checkpoint replaces the timeline and saves the current cut first. Removed originals must be recovered before restoring dependent checkpoints. Archives skip versions with missing media.
+5. For explicitly delegated direct edits, propose:false commits immediately and returns a rollbackId. Individual timeline tools commit directly and create a checkpoint. File imports, downloads, seeking and discussion stay outside the transaction boundary.
+
+### Local assistant
+
+Open Review → Assistant. Quick edits use the same handlers as WebMCP and require no chat model. Speech recognition has its own Whisper download. Load local AI opts into a Transformers.js worker with Qwen3 1.7B q4f16 on WebGPU with shader-f16 (about 1.43 GB) or Qwen3 0.6B int8 on CPU (about 618 MB). Allow additional working memory. Prompts and inference stay in the browser. The assistant receives selection metadata, playhead, available sound names and recent chat. It cannot see the video or listen to it. Only allowlisted actions reach the draft. Review results before applying, especially on the smaller model. Unload releases the worker.
 
 ### Native workflow
 

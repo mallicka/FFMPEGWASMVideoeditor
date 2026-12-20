@@ -2115,3 +2115,149 @@ kbd {
   pointer-events: none;
   z-index: 3;
 }
+
+.review-toggle {
+  font-weight: 600;
+  padding: 8px;
+  position: relative;
+}
+.review-toggle b {
+  background: var(--accent);
+  color: white;
+  border-radius: 12px;
+  min-width: 16px;
+  font-size: 11px;
+  padding: 2px;
+}
+.review-toggle.active,
+.review-tabs .active {
+  color: #be3c15;
+  background: var(--tint);
+}
+.review-tabs {
+  display: flex;
+  justify-content: space-between;
+  min-height: 52px;
+  padding: 8px;
+  gap: 3px;
+  border-bottom: 1px solid var(--line);
+}
+.review-tabs button {
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  padding: 3px 6px;
+  flex: 1;
+}
+.review-tabs button:last-child {
+  flex: 0;
+}
+.review-body {
+  overflow: auto;
+  padding: 15px;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+.review-body:empty {
+  display: none;
+}
+.review-body p {
+  line-height: 1.5;
+  color: #626872;
+  margin: 6px 0 11px;
+  white-space: pre-wrap;
+}
+.review-body article {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.review-body article p {
+  color: var(--ink);
+}
+.review-body .resolved {
+  opacity: 0.6;
+}
+.review-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.review-body button {
+  padding: 6px 8px;
+  font-weight: 600;
+  font-size: 11px;
+}
+.review-body .primary {
+  min-height: 30px;
+  height: auto;
+  color: white;
+}
+.review-body input,
+.review-body textarea,
+.sound-search {
+  font: inherit;
+  display: block;
+  width: 100%;
+  padding: 9px;
+  margin: 8px 0;
+}
+.review-body textarea {
+  min-height: 70px;
+  resize: vertical;
+}
+.review-body form,
+.quick {
+  margin-bottom: 17px;
+}
+.quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.quick button {
+  background: var(--soft);
+}
+.review-body .proposal {
+  padding: 12px;
+  border-radius: 10px;
+  background: #fff6f1;
+  border: 1px solid #ffd6c8;
+  margin-bottom: 16px;
+}
+.proposal canvas {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  background: black;
+  border-radius: 6px;
+}
+.proposal summary {
+  cursor: pointer;
+  margin: 12px 0;
+}
+.review-body code {
+  color: #aa3819;
+  font-size: 11px;
+}
+.note-pin {
+  position: absolute;
+  bottom: 0;
+  transform: translateX(-50%);
+  z-index: 3;
+  color: #fff;
+  background: #6c47bf;
+  border: 1px solid white;
+  width: 15px;
+  height: 15px;
+  font-size: 8px;
+  border-radius: 50% 50% 50% 1px;
+}
+.note-pin:hover:not(:disabled) {
+  background: #392071;
+}
+@media (max-width: 1120px) {
+  .review-toggle span {
+    display: none;
+  }
+}
