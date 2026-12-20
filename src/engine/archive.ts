@@ -8,7 +8,8 @@ export async function packProject(p: Project) {
   for (const a of p.assets) files.push(await readFile(a))
   const manifest = new TextEncoder().encode(
     JSON.stringify({
-      version: 1,
+      // Version 1 readers only remap active clips, losing history and note links.
+      version: 2,
       project: {
         ...p,
         versions: p.versions?.filter((v) =>
@@ -41,14 +42,12 @@ export async function unpackProject(file: Blob, write = storeFile) {
     types: string[]
   }
   if (
-    version !== 1 ||
+    (version !== 1 && version !== 2) ||
     !Array.isArray(p?.assets) ||
     !Array.isArray(p.clips) ||
     !Array.isArray(p.tracks) ||
     !Array.isArray(p.markers) ||
-    !['16:9', '9:16', '1:1', '4:5'].includes(p.ratio) ||
     typeof p.name !== 'string' ||
-    !(p.fps > 0 && p.fps <= 240) ||
     !Array.isArray(sizes) ||
     !Array.isArray(types) ||
     sizes.length !== p.assets.length ||
@@ -66,9 +65,18 @@ export async function unpackProject(file: Blob, write = storeFile) {
     throw Error('Invalid notes')
   if (p.versions !== undefined && (!Array.isArray(p.versions) || p.versions.length > 20))
     throw Error('Invalid version history')
-  for (const n of p.notes ?? []) if (n.asset) n.asset = ids.get(n.asset)
+  for (const n of p.notes ?? []) if (n.asset) n.asset = ids.get(n.asset) ?? n.asset
   for (const timeline of [p, ...(p.versions ?? []).map((v) => v.timeline)]) {
-    if (!Array.isArray(timeline.clips) || !Array.isArray(timeline.tracks) || !Array.isArray(timeline.markers))
+    if (
+      !timeline ||
+      !['16:9', '9:16', '1:1', '4:5'].includes(timeline.ratio) ||
+      !Number.isFinite(timeline.fps) ||
+      timeline.fps <= 0 ||
+      timeline.fps > 240 ||
+      !Array.isArray(timeline.clips) ||
+      !Array.isArray(timeline.tracks) ||
+      !Array.isArray(timeline.markers)
+    )
       throw Error('Invalid version')
     for (const c of timeline.clips) {
       if (

@@ -2,7 +2,16 @@ import { useMemo, useState, useRef, useEffect } from 'react'
 import { Activity, MessageSquare, X, Sparkles, Clock3, Check, Copy } from 'lucide-react'
 import { state, clock, ui, notify, seek, useStore, select, selected, observe } from '../store'
 import { lengthOf, timecode, type Project, type Clip } from '../model'
-import { checkpoint, restore, notePosition, postNote, resolveNote, decide, revision } from '../review'
+import {
+  checkpoint,
+  restore,
+  resolveAnchor,
+  notePosition,
+  postNote,
+  resolveNote,
+  decide,
+  revision,
+} from '../review'
 import { transaction, editorTools } from '../webmcp'
 import { record, useFeed } from '../activity'
 import { watchNotes, noteRequest } from '../collaboration'
@@ -88,7 +97,8 @@ function Notes({ p, ask }: { p: Project; ask: (text: string) => void }) {
         <p>Pause on a frame and pin a note. Select its media clip to follow the footage through cuts.</p>
       )}
       {[...notes].reverse().map((n) => {
-        const t = notePosition(p, n)
+        const anchor = resolveAnchor(p, n),
+          t = anchor?.time
         return (
           <article className={n.resolved ? 'resolved' : ''} key={n.id}>
             <div className="review-title">
@@ -102,10 +112,7 @@ function Notes({ p, ask }: { p: Project; ask: (text: string) => void }) {
               <button
                 onClick={() => {
                   seek(t)
-                  if (n.asset)
-                    select(
-                      p.clips.find((c) => c.asset === n.asset && t >= c.start && t < c.start + c.duration),
-                    )
+                  select(anchor?.clip)
                   ask(n.text)
                   ui({ review: 'Assistant' })
                 }}
@@ -266,8 +273,10 @@ function Assistant({
   const [backend, setBackend] = useState(''),
     [prompt, set] = useState(''),
     [messages, chat] = useState<Chat[]>([]),
-    [busy, status] = useState(''),
+    [modelStatus, status] = useState(''),
+    [preparing, prepare] = useState(false),
     [ready, loaded] = useState(false)
+  const busy = preparing ? 'Preparing edit…' : modelStatus
   useEffect(() => {
     if (requestText) set(requestText.text.slice(0, 600))
   }, [requestText])
@@ -317,7 +326,8 @@ function Assistant({
     active.current = controller
     request.current = r
     try {
-      status('Preparing edit…')
+      prepare(true)
+      status('')
       const result = await transaction(
         label.slice(0, 90),
         planSteps(actions, r.c, r.now),
@@ -329,12 +339,14 @@ function Assistant({
         respond(result.unchanged ? 'No changes needed.' : 'Review the draft before applying.')
     } catch (e) {
       if (!controller.signal.aborted) respond(String(e))
+    } finally {
+      active.current = null
+      request.current = null
+      prepare(false)
     }
   }
   function unload() {
-    request.current = null
-    active.current?.abort()
-    active.current = null
+    if (!active.current) request.current = null
     worker.current?.terminate()
     worker.current = null
     loaded(false)
@@ -344,6 +356,11 @@ function Assistant({
   function load(accelerate: boolean) {
     status('Loading Qwen…')
     function failed(reason: string) {
+      if (active.current) {
+        unload()
+        notify('Local AI stopped. Edit preparation is still running.')
+        return
+      }
       const pending = request.current
       unload()
       if (accelerate && !pending) {
@@ -495,7 +512,10 @@ function Assistant({
             enable(e.target.checked)
             if (!e.target.checked) {
               enqueue([])
-              if (request.current?.note) unload()
+              if (request.current?.note) {
+                if (active.current) active.current.abort()
+                else unload()
+              }
             }
             record(e.target.checked ? 'Started listening for new notes' : 'Stopped listening for new notes')
           }}

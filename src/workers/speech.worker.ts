@@ -1,9 +1,19 @@
-import { mono } from '../engine/audio'
+import { mix, rate, mono } from '../engine/audio'
 import { findPauses, type Project, speechWords } from '../model'
 self.onmessage = async ({
   data: { p, threshold, min, mode },
 }: MessageEvent<{ p: Project; threshold: number; min: number; mode: string }>) => {
   try {
+    if (mode === 'peak') {
+      const c = p.clips[0]
+      let peak = 0
+      for (let i = 0; i < c.duration; i++) {
+        const samples = await mix(p, c.start + i, rate)
+        for (const v of samples) peak = Math.max(peak, Math.abs(v))
+      }
+      self.postMessage({ peak })
+      return
+    }
     const data = await mono(p)
     if (mode === 'silence') {
       const rms: number[] = []

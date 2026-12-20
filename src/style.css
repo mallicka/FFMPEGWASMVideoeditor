@@ -2244,7 +2244,7 @@ kbd {
   position: absolute;
   bottom: 0;
   transform: translateX(-50%);
-  z-index: 3;
+  z-index: 2;
   color: #fff;
   background: #6c47bf;
   border: 1px solid white;

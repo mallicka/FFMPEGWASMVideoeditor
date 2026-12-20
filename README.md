@@ -137,7 +137,7 @@ const project = await run('get_timeline_state')
 console.table(project.clips)
 ```
 
-Both export tools trigger a download. The latest file is also available from `a#cutroom-last-export` for ten minutes or until replaced. Keep archives private because they include every asset, even unused footage. Open a trusted .cutroom file alone with Import to restore a new project with fresh media IDs. Version 1 stores a four-byte big-endian manifest length, a UTF-8 JSON manifest (64 MiB maximum) and the concatenated original files. Proxies are regenerated locally.
+Both export tools trigger a download. The latest file is also available from `a#cutroom-last-export` for ten minutes or until replaced. Keep archives private because they include every asset, even unused footage. Open a trusted .cutroom file alone with Import to restore a new project with fresh media IDs. New archives use version 2 so older editors cannot silently lose links to saved checkpoints and frame notes. This editor still imports version 1. Both formats use a four-byte big-endian manifest length, a UTF-8 JSON manifest (64 MiB maximum) and the concatenated original files. Proxies are regenerated locally.
 
 To test in Chrome 152 or later, enable `chrome://flags/#enable-webmcp-testing`, restart the browser, open Cutroom, then inspect the page with DevTools and open **Application → WebMCP**.
 

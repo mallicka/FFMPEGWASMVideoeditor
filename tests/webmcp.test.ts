@@ -891,8 +891,10 @@ test('production edits use clip-local timing, respect locks and support undo', a
   assert.equal(store.state().p, p)
   await run(tools, 'add_zoom_keyframes', { clipId, keyframes: [key] })
   assert.equal(store.state().p.clips[0].zoomKeys?.[0].scale, 2)
+  const versions = store.state().p.versions
   store.undo()
-  assert.equal(store.state().p, p)
+  assert.deepEqual(store.state().p.clips, p.clips)
+  assert.equal(store.state().p.versions, versions)
   await run(tools, 'apply_transition', { clipId, transition: 'Wipe', duration: 0.2 })
   assert.equal(store.state().p.clips[0].transition, 'Wipe')
   await runError(tools, 'generate_captions', { clipId, words: [{ text: 'hi', start: 2, end: 1 }] })
@@ -1188,4 +1190,145 @@ test('new notes survive review of a pending draft without rebasing timeline edit
   decide(result.proposalId!, true)
   assert.equal(store.state().p.notes?.[0].id, n.id)
   assert.equal(store.state().p.clips[0].zoomKeys?.length, 1)
+})
+
+test('source notes resolve the exact overlapping clip for manual and continuous edits after cuts', async () => {
+  const { postNote, resolveAnchor, notePosition } = await import('../src/review.ts')
+  const { noteRequest } = await import('../src/collaboration.ts')
+  const p = blank('anchors')
+  const c = clip('video', 7, 4, { asset: 'v', offset: 2, speed: 2 })
+  const other = clip('video', 7, 4, { asset: 'v', offset: 20 })
+  p.clips = [other, c]
+  reset(p, c.id)
+  const n = postNote('zoom in', 8)
+  assert.equal(n.source, 4)
+  const current = store.state().p
+  assert.equal(resolveAnchor(current, n)?.clip, c)
+  assert.equal(notePosition(current, n), 8)
+  assert.equal(notePosition(current, { ...n, source: 10 }), null)
+  const cut = clip('video', 8, 2, { asset: 'v', offset: 4, speed: 2 })
+  const updated = { ...current, clips: [other, cut] }
+  assert.equal(resolveAnchor(updated, n)?.clip, cut)
+  assert.equal(noteRequest(updated, n.id)?.c, cut)
+  const reversed = { ...c, reverse: true }
+  reset({ ...p, clips: [reversed] })
+  const start = postNote('start', 7)
+  assert.equal(start.source, 10)
+  assert.equal(notePosition(store.state().p, start), 7)
+  assert.equal(notePosition(store.state().p, { ...start, source: 2 }), null)
+  assert.equal(notePosition(store.state().p, postNote('middle', 8)), 8)
+})
+
+test('manual checkpoints and comments persist across both undo and redo', async () => {
+  const { postNote, checkpoint } = await import('../src/review.ts')
+  const p = blank('undo')
+  reset(p)
+  store.edit({ bg: '#ffffff' })
+  const v = checkpoint('After')
+  store.undo()
+  assert.equal(store.state().p.versions?.[0].id, v)
+  const note = postNote('Keep', 0)
+  const earlier = checkpoint('Before')
+  store.undo(true)
+  assert.deepEqual(
+    store.state().p.versions?.map((x) => x.id),
+    [earlier, v],
+  )
+  assert.equal(store.state().p.notes?.[0].id, note.id)
+  assert.equal(store.state().p.bg, '#ffffff')
+})
+
+test('archives mark the new format, accept v1 and check all snapshots before writing', async () => {
+  const { packProject, unpackProject } = await import('../src/engine/archive.ts')
+  const { postNote, checkpoint, notePosition } = await import('../src/review.ts')
+  const p = blank('v2')
+  p.assets = [{ ...videoAsset('v', 6), url: 'data:video/mp4;base64,AQID' }]
+  p.clips = [clip('video', 0, 4, { asset: 'v' }), clip('titles', 0, 4, { text: 'Title' })]
+  reset(p)
+  const note = postNote('removed', 1)
+  checkpoint('current')
+  const source = { ...store.state().p, notes: [{ ...note, asset: 'missing' }] }
+  const file = await packProject(source)
+  const size = new DataView(await file.slice(0, 4).arrayBuffer()).getUint32(0)
+  assert.equal(JSON.parse(await file.slice(4, 4 + size).text()).version, 2)
+  const oldHeader = JSON.parse(await file.slice(4, 4 + size).text())
+  oldHeader.version = 1
+  const legacy = new Blob([file.slice(0, 4), JSON.stringify(oldHeader), file.slice(4 + size)])
+  const loaded = await unpackProject(legacy, async () => {})
+  assert.equal(loaded.notes![0].asset, 'missing')
+  assert.equal(notePosition(loaded, loaded.notes![0]), null)
+  assert.equal(notePosition(loaded, { ...loaded.notes![0], asset: undefined }), null)
+  let writes = 0
+  for (const invalid of [{ ratio: '3:5' }, { fps: 0 }, { fps: 241 }, { fps: '24' }]) {
+    const v = source.versions![0]
+    const malformed = { ...source, versions: [{ ...v, timeline: { ...v.timeline, ...invalid } }] } as Project
+    await assert.rejects(
+      unpackProject(await packProject(malformed), async () => {
+        writes++
+      }),
+      /Invalid version/,
+    )
+  }
+  assert.equal(writes, 0)
+})
+
+test('inspection describes a zoom against the post-ripple clip position', async () => {
+  const { revision, decide } = await import('../src/review.ts')
+  const p = blank('steps')
+  const c = clip('video', 6, 4, { asset: 'v' })
+  p.clips = [clip('video', 0, 6, { asset: 'v' }), c]
+  p.assets = [videoAsset('v', 10)]
+  reset(p)
+  const r = await webmcp.transaction(
+    'Move then zoom',
+    [
+      { tool: 'ripple_delete_range', args: { startSec: 1, endSec: 3 } },
+      {
+        tool: 'add_zoom_keyframes',
+        args: { clipId: c.id, keyframes: [{ time: 1, scale: 2, x: 0.5, y: 0.5, duration: 1 }] },
+      },
+    ],
+    revision(p),
+  )
+  assert.match(store.state().proposal!.steps[1], /at 5\.00s/)
+  decide(r.proposalId!, false)
+})
+
+test('cancelling any analysis terminates its worker and prevents late drafts', async (t) => {
+  const { revision } = await import('../src/review.ts')
+  const previous = g.Worker
+  t.after(() => {
+    g.Worker = previous
+  })
+  const p = blank('abort')
+  p.assets = [videoAsset('v', 10)]
+  const c = clip('video', 0, 6, { asset: 'v' })
+  p.clips = [c]
+  reset(p)
+  for (const [tool, mode] of [
+    ['generate_captions', 'transcribe'],
+    ['remove_pauses', 'silence'],
+    ['enhance_audio', 'peak'],
+  ]) {
+    const controller = new AbortController()
+    let terminated = 0,
+      started = ''
+    g.Worker = class {
+      postMessage(data: { mode: string }) {
+        started = data.mode
+      }
+      terminate() {
+        terminated++
+      }
+    }
+    const request = webmcp.transaction(tool, [{ tool, args: { clipId: c.id } }], revision(p), true, {
+      signal: controller.signal,
+    })
+    assert.equal(started, mode)
+    controller.abort()
+    await assert.rejects(request, { name: 'AbortError' })
+    assert.equal(terminated, 1)
+    assert.equal(store.state().proposal, undefined)
+    assert.equal(store.state().p, p)
+  }
 })

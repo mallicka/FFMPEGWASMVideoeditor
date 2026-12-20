@@ -228,7 +228,7 @@ export class Bridge {
       const pending = this.pending.get(m.id)
       if (!pending) return
       this.pending.delete(m.id)
-      clearTimeout(pending.timer)
+      pending.cleanup()
       if (m.error) pending.reject(Error(m.error))
       else pending.resolve(m.data)
     }
@@ -250,7 +250,8 @@ export class Bridge {
       if (signal?.aborted) done()
     })
   }
-  request(method, args = {}) {
+  request(method, args = {}, signal) {
+    signal?.throwIfAborted()
     const ws = this.socket
     if (!ws || ws.readyState !== WebSocket.OPEN || this.status !== 'connected')
       throw Error('No paired editor')
@@ -259,17 +260,26 @@ export class Bridge {
     const message = JSON.stringify({ type: 'request', id, method, args })
     if (Buffer.byteLength(message) > 256 * 1024) throw Error('Request too large')
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(Error('Timed out. Check the editor before retrying.'))
-      }, 120000)
-      this.pending.set(id, { timer, resolve, reject })
+      const cancel = (reason) => {
+        if (!this.pending.delete(id)) return
+        cleanup()
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'cancel', id }))
+        reject(reason)
+      }
+      const abort = () => cancel(signal.reason)
+      const timer = setTimeout(() => cancel(Error('Timed out. Check the editor before retrying.')), 120000)
+      const cleanup = () => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', abort)
+      }
+      this.pending.set(id, { cleanup, resolve, reject })
+      signal?.addEventListener('abort', abort, { once: true })
       ws.send(message)
     })
   }
   rejectPending(reason) {
     for (const p of this.pending.values()) {
-      clearTimeout(p.timer)
+      p.cleanup()
       p.reject(Error(reason))
     }
     this.pending.clear()

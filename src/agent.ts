@@ -203,7 +203,7 @@ export function connectAgent(code: string | Grant, frames: boolean, remember = f
   const controller = new AbortController()
   const { signal } = controller
   let stage: 'hello' | 'verifying' | 'verified' | 'paired' = 'hello'
-  let busy = false,
+  let active: { id: string; controller: AbortController } | undefined,
     debounce: number | undefined,
     last = ''
   const deadline = window.setTimeout(
@@ -386,12 +386,20 @@ export function connectAgent(code: string | Grant, frames: boolean, remember = f
           notify('Agent connected to this project')
         return
       }
-      if (stage !== 'paired' || m.type !== 'request' || typeof m.id !== 'string') throw Error()
-      if (busy) {
+      if (stage !== 'paired' || typeof m.id !== 'string') throw Error()
+      if (m.type === 'cancel') {
+        if (active && active.id === m.id) active.controller.abort()
+        return
+      }
+      if (m.type !== 'request') throw Error()
+      if (active) {
         send({ type: 'result', id: m.id, error: 'Another request is active' })
         return
       }
-      busy = true
+      const operation = new AbortController()
+      active = { id: m.id, controller: operation }
+      const cancel = () => operation.abort()
+      signal.addEventListener('abort', cancel, { once: true })
       try {
         const args = m.args ?? {}
         if (m.method === 'frame' && frames && typeof args.time === 'number')
@@ -400,8 +408,8 @@ export function connectAgent(code: string | Grant, frames: boolean, remember = f
           const c = state().p.clips.find((c) => c.id === args.steps[0]?.args?.clipId)
           record('Preparing draft', c?.start ?? clock.time, c?.id)
         }
-        const result = await agentCall(m.method, m.args ?? {}, frames, signal)
-        if (signal.aborted) return
+        const result = await agentCall(m.method, m.args ?? {}, frames, operation.signal)
+        if (operation.signal.aborted) return
         publish()
         send({ type: 'result', id: m.id, data: result })
         const label = (
@@ -418,14 +426,19 @@ export function connectAgent(code: string | Grant, frames: boolean, remember = f
           record(label, m.method === 'note' ? args.time : undefined)
         update({ activity: label + ' · ' + new Date().toLocaleTimeString() })
       } catch (e) {
-        if (!signal.aborted && m.method === 'propose') record('Draft failed · ' + String(e))
+        if (operation.signal.aborted) {
+          if (!signal.aborted) record('Agent request cancelled')
+          return
+        }
+        if (m.method === 'propose') record('Draft failed · ' + String(e))
         send({
           type: 'result',
           id: m.id,
           error: e instanceof Error ? e.message : 'Could not complete request',
         })
       } finally {
-        busy = false
+        signal.removeEventListener('abort', cancel)
+        active = undefined
       }
     } catch {
       close('Could not verify the local agent. Start a new pairing.')

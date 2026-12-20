@@ -261,7 +261,10 @@ export function undo(redo = false) {
   if (!next) return
   group = ''
   ui({
-    p: next.notes === p.notes ? next : { ...next, notes: p.notes },
+    p:
+      next.notes === p.notes && next.versions === p.versions
+        ? next
+        : { ...next, notes: p.notes, versions: p.versions },
     history: redo ? [...history, p] : history.slice(0, -1),
     future: redo ? future.slice(0, -1) : [...future, p],
     rate: 0,

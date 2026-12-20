@@ -91,7 +91,7 @@ async function run(name, args = {}, signal) {
       bridge.stop()
       return bridge.snapshot()
     default:
-      return bridge.request(name.slice('cutroom_'.length), args)
+      return bridge.request(name.slice('cutroom_'.length), args, signal)
   }
 }
 

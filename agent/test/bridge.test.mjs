@@ -96,6 +96,26 @@ test(
     assert.equal(m.args.time, 3)
     write(editor, { type: 'result', id: m.id, data: { revision: 'two' } })
     assert.equal((await request).revision, 'two')
+    const stop = new AbortController()
+    const abandoned = client.callTool(
+      {
+        name: 'cutroom_propose',
+        arguments: {
+          revision: 'two',
+          label: 'Cancel',
+          steps: [{ tool: 'remove_pauses', args: { clipId: 'c' } }],
+        },
+      },
+      undefined,
+      { signal: stop.signal },
+    )
+    const pending = await read(editor)
+    assert.equal(pending.method, 'propose')
+    const cancelled = read(editor)
+    stop.abort()
+    await assert.rejects(abandoned)
+    assert.deepEqual(await cancelled, { type: 'cancel', id: pending.id })
+    write(editor, { type: 'result', id: pending.id, data: { ignored: true } })
     const frame = call('frame', { revision: 'two', time: 2 })
     const image = await read(editor)
     write(editor, { type: 'result', id: image.id, data: { jpeg: 'AA==' } })

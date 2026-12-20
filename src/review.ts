@@ -9,15 +9,29 @@ export function revision(p: Project) {
 export function requireRevision(id: unknown) {
   if (revision(state().p) !== id) throw Error('Timeline changed. Refresh get_review_state before editing.')
 }
-export function notePosition(p: Project, n: ReviewNote) {
-  if (n.source === undefined) return n.time
+export function resolveAnchor(p: Project, n: ReviewNote) {
+  if (n.source === undefined) {
+    const active = p.clips.filter((c) => c.asset && n.time >= c.start && n.time < end(c))
+    const clip =
+      active.find((c) => c.id === n.clipId) ??
+      (n.asset
+        ? active.find((c) => c.asset === n.asset)
+        : (active.find((c) => p.tracks.find((t) => t.id === c.track)?.type === 'video') ?? active[0]))
+    return { time: n.time, clip }
+  }
+  if (!n.asset) return null
   const source = n.source
   for (const c of [...p.clips].sort((a, b) => Number(b.id === n.clipId) - Number(a.id === n.clipId))) {
     if (c.asset !== n.asset || c.freeze != null) continue
-    const local = (source - c.offset) / c.speed
-    if (local >= 0 && local < c.duration) return c.start + (c.reverse ? c.duration - local : local)
+    // Exact endpoint comparison avoids rounding past the reverse start frame.
+    const local = source === c.offset + c.duration * c.speed ? c.duration : (source - c.offset) / c.speed
+    if (c.reverse ? local > 0 && local <= c.duration : local >= 0 && local < c.duration)
+      return { time: c.start + (c.reverse ? c.duration - local : local), clip: c }
   }
   return null
+}
+export function notePosition(p: Project, n: ReviewNote) {
+  return resolveAnchor(p, n)?.time ?? null
 }
 // A note changes the revision seen by remote callers, but never replaces an edit.
 // Carry only note changes forward when the pending base is still current.
@@ -33,7 +47,7 @@ export function postNote(text: string, time = clock.time, author: ReviewNote['au
   const c = selected()
   const anchor =
     c?.asset && c.freeze == null && time >= c.start && time < end(c)
-      ? { clipId: c.id, asset: c.asset, source: sourceAt(c, time) }
+      ? { clipId: c.id, asset: c.asset, source: sourceAt(c, time - c.start) }
       : {}
   const note = { id: uid(), author, time, text: text.trim(), resolved: false, created: Date.now(), ...anchor }
   updateNotes(p, [...(p.notes ?? []), note])
