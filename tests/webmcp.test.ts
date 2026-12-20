@@ -1098,3 +1098,94 @@ test('disconnect cancels asynchronous draft publication', async () => {
   assert.equal(store.state().p, p)
   assert.equal(store.state().proposal, undefined)
 })
+
+test('local command fallback is all-or-nothing and keeps times and sound names', async () => {
+  const { quickPlan, planSteps } = await import('../src/assistant.ts')
+  assert.deepEqual(quickPlan('Please put a Pop sound effect at 4 seconds'), [
+    { action: 'sound', name: 'Pop', at: 4 },
+  ])
+  assert.deepEqual(quickPlan("don't zoom in"), [])
+  assert.deepEqual(quickPlan('zoom in and send an email'), [])
+  const steps = planSteps(quickPlan('zoom in 2x for 3 seconds and add a click'), clip('video', 2, 8), 4)
+  assert.deepEqual(
+    steps.map((x) => x.tool),
+    ['add_zoom_keyframes', 'add_sound_effect'],
+  )
+  assert.equal(steps[1].args.start, 4)
+})
+test('visual diff distinguishes new captions, removed titles and changed effects', async () => {
+  const { diffClips } = await import('../src/diff.ts')
+  const p = blank('diff'),
+    v = clip('video', 0, 6),
+    title = clip('titles', 1, 2, { text: 'Intro' })
+  p.clips = [v, title]
+  const changes = diffClips(p, {
+    ...p,
+    clips: [{ ...v, look: 'Noir' }, clip('titles', 3, 1, { caption: true, text: 'Hello' })],
+  })
+  assert.deepEqual(
+    changes.map((c) => c.kind),
+    ['changed', 'removed', 'added'],
+  )
+  assert.deepEqual(changes[0].fields, ['look'])
+  assert.match(changes[0].details[0], /Original → Noir/)
+  assert.match(changes[2].label, /Caption/)
+  assert.deepEqual(diffClips(p, structuredClone(p)), [])
+})
+test('continuous mode ignores historical notes, replies and repeats, and targets the pinned clip', async () => {
+  const { watchNotes, noteRequest } = await import('../src/collaboration.ts')
+  const { postNote, resolveNote } = await import('../src/review.ts')
+  const p = blank('notes')
+  p.clips = [clip('video', 0, 6, { asset: 'v' })]
+  reset(p)
+  postNote('old', 1)
+  const ids: string[] = []
+  const stop = watchNotes((id) => ids.push(id))
+  const n = postNote('zoom in', 2)
+  postNote('reply', 2, 'Agent')
+  const r = noteRequest(store.state().p, n.id)
+  assert.equal(r?.c?.id, p.clips[0].id)
+  assert.equal(r?.now, 2)
+  resolveNote(n.id, true)
+  assert.equal(noteRequest(store.state().p, n.id), undefined)
+  resolveNote(n.id, false)
+  stop()
+  postNote('later', 3)
+  assert.deepEqual(ids, [n.id])
+})
+test('presence validates coordinates, leaves playhead untouched and clears on project switch', async () => {
+  const { announce, useFeed } = await import('../src/activity.ts')
+  const p = blank('presence')
+  p.clips = [clip('video', 0, 6)]
+  reset(p)
+  assert.throws(() => announce({ summary: 'watch', time: 7 }))
+  assert.throws(() => announce({ summary: 'watch', progress: 101 }))
+  assert.throws(() => announce({ summary: 'watch', clipId: 'absent' }))
+  announce({ summary: 'watch', time: 3, clipId: p.clips[0].id, progress: 45 })
+  assert.equal(useFeed.getState().focus?.time, 3)
+  assert.equal(store.clock.time, 0)
+  reset(blank('next'))
+  assert.equal(useFeed.getState().entries.length, 0)
+})
+test('new notes survive review of a pending draft without rebasing timeline edits', async () => {
+  const { postNote, decide, revision } = await import('../src/review.ts')
+  const p = blank('draft')
+  const c = clip('video', 0, 6)
+  p.clips = [c]
+  reset(p)
+  store.ui({ proposal: undefined })
+  const result = await webmcp.transaction(
+    'zoom',
+    [
+      {
+        tool: 'add_zoom_keyframes',
+        args: { clipId: c.id, keyframes: [{ time: 1, duration: 1, scale: 1.5, x: 0.5, y: 0.5 }] },
+      },
+    ],
+    revision(p),
+  )
+  const n = postNote('second request', 3)
+  decide(result.proposalId!, true)
+  assert.equal(store.state().p.notes?.[0].id, n.id)
+  assert.equal(store.state().p.clips[0].zoomKeys?.length, 1)
+})

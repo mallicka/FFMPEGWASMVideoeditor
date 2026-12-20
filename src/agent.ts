@@ -1,3 +1,5 @@
+import { record, announce, clearFocus } from './activity'
+import { saveGrant, forgetGrant, clearResume, resumeGrant, type Grant } from './trust'
 import { create } from 'zustand'
 import { lengthOf, type Project } from './model'
 import { clock, notify, observe, state, useStore } from './store'
@@ -5,7 +7,8 @@ import { requireRevision, revision } from './review'
 import { batchable, editorTools, transaction, type EditStep } from './webmcp'
 
 type Connection = {
-  status: 'idle' | 'pairing' | 'connected'
+  status: 'idle' | 'pairing' | 'connected' | 'reconnecting'
+  trusted?: boolean
   frames: boolean
   activity: string
   error?: string
@@ -13,9 +16,9 @@ type Connection = {
 const idle: Connection = { status: 'idle', frames: false, activity: '' }
 export const useConnection = create<Connection>(() => idle)
 const update = useConnection.setState
-let closeSession: ((reason?: string) => void) | undefined
-export function disconnectAgent() {
-  closeSession?.()
+let closeSession: ((reason?: string, action?: 'leave' | 'forget' | 'retry') => void) | undefined
+export function disconnectAgent(forget = false) {
+  closeSession?.(undefined, forget ? 'forget' : undefined)
 }
 
 export function pairingParts(code: string) {
@@ -25,22 +28,22 @@ export function pairingParts(code: string) {
   return { port: +match[1], key: match[2] }
 }
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (n) => n.toString(16).padStart(2, '0')).join('')
-async function prove(key: string, role: string, client: string, server: string) {
-  const enc = new TextEncoder()
-  const hmac = await crypto.subtle.importKey(
-    'raw',
-    enc.encode(key),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
+const enc = new TextEncoder()
+const importKey = (key: string) =>
+  crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+async function prove(key: CryptoKey, role: string[], client: string, server: string) {
   return hex(
     await crypto.subtle.sign(
       'HMAC',
-      hmac,
+      key,
       enc.encode(JSON.stringify(['cutroom/1', role, location.origin, client, server])),
     ),
   )
+}
+export async function resumeAgent(project: string) {
+  const resume = await resumeGrant(project)
+  if (!resume || state().p.id !== project || closeSession) return
+  connectAgent(resume.grant, resume.frames, false, 1)
 }
 
 // Render off the user's playhead in an isolated worker, never expose source blobs or a screen capture.
@@ -97,6 +100,8 @@ export async function agentCall(
   }
   const p = state().p
   switch (method) {
+    case 'progress':
+      return announce(args)
     case 'actions':
       return tools
         .filter((t) => batchable.has(t.name))
@@ -182,10 +187,17 @@ export async function agentCall(
   }
 }
 
-export function connectAgent(code: string, frames: boolean) {
+export function connectAgent(code: string | Grant, frames: boolean, remember = false, attempt = 0) {
   if (closeSession) throw Error('A session is already open.')
-  const { port, key } = pairingParts(code)
   const project = state().p.id
+  let grant = typeof code === 'string' ? undefined : code
+  if (grant && (grant.project !== project || grant.expires <= Date.now()))
+    throw Error('Device access expired')
+  const mode = grant ? 'resume' : remember ? 'remember' : 'session'
+  const deviceId = grant?.deviceId ?? hex(crypto.getRandomValues(new Uint8Array(16)).buffer)
+  const { port, key } = typeof code === 'string' ? pairingParts(code) : code
+  const credential = typeof key === 'string' ? importKey(key) : Promise.resolve(key)
+  let newKey: CryptoKey | undefined
   const nonce = hex(crypto.getRandomValues(new Uint8Array(16)).buffer)
   const socket = new WebSocket('ws://127.0.0.1:' + port + '/cutroom-v1')
   const controller = new AbortController()
@@ -235,6 +247,7 @@ export function connectAgent(code: string, frames: boolean) {
       revision: revision(p),
       selected,
       playhead: Math.round(clock.time * 100) / 100,
+      latestHumanNote: p.notes?.findLast((n) => n.author === 'You' && !n.resolved)?.id,
       openNotes: p.notes?.filter((n) => !n.resolved).length ?? 0,
       proposalId: proposal?.id,
       lastDecision,
@@ -245,7 +258,7 @@ export function connectAgent(code: string, frames: boolean) {
     last = token
     send({ type: 'change', event })
   }
-  function close(reason?: string) {
+  function close(reason?: string, action?: 'leave' | 'forget' | 'retry') {
     if (signal.aborted) return
     controller.abort()
     clearTimeout(deadline)
@@ -253,22 +266,80 @@ export function connectAgent(code: string, frames: boolean) {
     unsubscribe()
     unobserve()
     window.removeEventListener('pagehide', leave)
-    socket.close()
+    socket.close(action === 'forget' ? 4001 : action === 'leave' || action === 'retry' ? 4002 : 4000)
     closeSession = undefined
-    update({ ...idle, error: reason })
+    clearFocus()
+    if (
+      action === 'retry' &&
+      grant &&
+      attempt < 15 &&
+      grant.expires > Date.now() &&
+      state().p.id === project
+    ) {
+      const saved = grant
+      update({ status: 'reconnecting', activity: 'Reconnecting…' })
+      if (!attempt) record('Connection interrupted · reconnecting')
+      const cancel = useStore.subscribe((s) => {
+        if (s.p.id !== project) closeSession?.()
+      })
+      const timer = window.setTimeout(
+        () => {
+          cancel()
+          closeSession = undefined
+          if (state().p.id === project) {
+            try {
+              connectAgent(saved, frames, false, attempt + 1)
+            } catch {
+              clearResume()
+              update({ ...idle, error: 'Session expired. Connect again.' })
+            }
+          }
+        },
+        Math.min(8000, 400 * 2 ** attempt),
+      )
+      closeSession = (_, stop) => {
+        cancel()
+        clearTimeout(timer)
+        closeSession = undefined
+        if (stop === 'forget') void forgetGrant(project)
+        else clearResume()
+        update({ ...idle, trusted: false })
+      }
+      return
+    }
+    if (action !== 'leave') {
+      clearResume()
+      if (action === 'forget' || (grant && !grant.remember))
+        void forgetGrant(project, grant?.remember ? undefined : grant?.deviceId).catch(() =>
+          notify('Unable to clear credentials in this browser.'),
+        )
+      if (state().p.id === project)
+        record(reason ?? (action === 'forget' ? 'Device forgotten' : 'Agent disconnected'))
+    }
+    update({ ...idle, trusted: false, error: reason })
     if (reason) notify(reason)
   }
-  const leave = () => close()
+  const leave = () => close(undefined, 'leave')
   closeSession = close
   window.addEventListener('pagehide', leave)
-  update({ status: 'pairing', frames, error: undefined, activity: 'Verifying local agent…' })
-  socket.onclose = () =>
-    close(
-      stage === 'paired'
-        ? 'Agent disconnected.'
-        : 'Pairing failed. Check the code, editor origin and local network permission.',
-    )
-  socket.onopen = () => send({ type: 'hello', nonce })
+  update({
+    status: attempt ? 'reconnecting' : 'pairing',
+    frames,
+    trusted: grant?.remember ?? remember,
+    error: undefined,
+    activity: 'Verifying local agent…',
+  })
+  socket.onclose = (e) => {
+    if ((stage === 'paired' || attempt) && grant && e.code !== 4000)
+      close('Connection lost. Restart the companion and reconnect.', 'retry')
+    else
+      close(
+        stage === 'paired'
+          ? 'Agent disconnected.'
+          : 'Connection failed. Check the companion, code and local network permission.',
+      )
+  }
+  socket.onopen = () => send({ type: 'hello', nonce, mode, deviceId })
   socket.onmessage = async ({ data }) => {
     if (signal.aborted) return
     try {
@@ -281,18 +352,38 @@ export function connectAgent(code: string, frames: boolean) {
         m.nonce.length === 22
       ) {
         stage = 'verifying'
-        if ((await prove(key, 'agent', nonce, m.nonce)) !== m.proof) throw Error()
-        const proof = await prove(key, 'editor', nonce, m.nonce)
+        const auth = await credential
+        const sign = (role: string) => prove(auth, [role, mode, deviceId], nonce, m.nonce)
+        if ((await sign('agent')) !== m.proof) throw Error()
+        newKey = grant?.key ?? (await importKey(await sign('grant')))
+        const proof = await sign('editor')
         stage = 'verified'
         send({ type: 'verify', proof })
         return
       }
       if (stage === 'verified' && m.type === 'paired') {
+        attempt = 0
         stage = 'paired'
         clearTimeout(deadline)
+        if (!newKey || !Number.isFinite(m.sessionEnd) || !Number.isFinite(m.expires)) throw Error()
+        grant = {
+          deviceId,
+          project,
+          port,
+          key: newKey,
+          remember: grant?.remember ?? remember,
+          expires: m.expires,
+        }
         update({ status: 'connected', activity: 'Waiting for agent' })
-        notify('Agent connected to this project')
+        record(mode === 'resume' ? 'Agent reconnected' : 'Agent connected')
         publish()
+        try {
+          await saveGrant(grant, frames, m.sessionEnd)
+        } catch {
+          if (!signal.aborted) notify('Connected, but this browser could not save the device.')
+        }
+        if (!signal.aborted && useConnection.getState().status === 'connected' && state().modal === 'agent')
+          notify('Agent connected to this project')
         return
       }
       if (stage !== 'paired' || m.type !== 'request' || typeof m.id !== 'string') throw Error()
@@ -302,12 +393,20 @@ export function connectAgent(code: string, frames: boolean) {
       }
       busy = true
       try {
+        const args = m.args ?? {}
+        if (m.method === 'frame' && frames && typeof args.time === 'number')
+          record('Inspecting frame', args.time)
+        if (m.method === 'propose' && Array.isArray(args.steps)) {
+          const c = state().p.clips.find((c) => c.id === args.steps[0]?.args?.clipId)
+          record('Preparing draft', c?.start ?? clock.time, c?.id)
+        }
         const result = await agentCall(m.method, m.args ?? {}, frames, signal)
         if (signal.aborted) return
         publish()
         send({ type: 'result', id: m.id, data: result })
         const label = (
           {
+            progress: 'Shared a progress update',
             actions: 'Read available edits',
             snapshot: 'Read timeline and notes',
             note: 'Posted a note',
@@ -315,8 +414,11 @@ export function connectAgent(code: string, frames: boolean) {
             propose: 'Prepared an edit',
           } as Record<string, string>
         )[m.method]
+        if (m.method === 'note' || m.method === 'snapshot')
+          record(label, m.method === 'note' ? args.time : undefined)
         update({ activity: label + ' · ' + new Date().toLocaleTimeString() })
       } catch (e) {
+        if (!signal.aborted && m.method === 'propose') record('Draft failed · ' + String(e))
         send({
           type: 'result',
           id: m.id,

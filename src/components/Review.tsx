@@ -1,10 +1,13 @@
-import { useState, useRef, useEffect } from 'react'
-import { MessageSquare, X, Sparkles, Clock3, Check, Copy } from 'lucide-react'
-import { clock, ui, notify, seek, useStore, select, selected, observe } from '../store'
+import { useMemo, useState, useRef, useEffect } from 'react'
+import { Activity, MessageSquare, X, Sparkles, Clock3, Check, Copy } from 'lucide-react'
+import { state, clock, ui, notify, seek, useStore, select, selected, observe } from '../store'
 import { lengthOf, timecode, type Project, type Clip } from '../model'
 import { checkpoint, restore, notePosition, postNote, resolveNote, decide, revision } from '../review'
 import { transaction, editorTools } from '../webmcp'
-import { planSteps } from '../assistant'
+import { record, useFeed } from '../activity'
+import { watchNotes, noteRequest } from '../collaboration'
+import { diffClips } from '../diff'
+import { quickPlan, planSteps } from '../assistant'
 import { sounds } from '../demo'
 
 export function ReviewButton() {
@@ -191,9 +194,13 @@ function History({ p }: { p: Project }) {
   )
 }
 
-function DraftFrame({ draft }: { draft: Project }) {
+function DraftFrame({ draft, initial }: { draft: Project; initial: number }) {
+  const cursor = useStore((s) => (s.draftCursor?.id === s.proposal?.id ? s.draftCursor : undefined))
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [time, set] = useState(Math.min(clock.time, lengthOf(draft)))
+  const [time, set] = useState(Math.min(initial, lengthOf(draft)))
+  useEffect(() => {
+    if (cursor) set(Math.min(cursor.time, lengthOf(draft)))
+  }, [cursor, draft])
   const draw = useRef<(t: number) => void>(() => {})
   useEffect(() => {
     const w = new Worker(new URL('../workers/preview.worker.ts', import.meta.url), { type: 'module' })
@@ -244,7 +251,17 @@ function DraftFrame({ draft }: { draft: Project }) {
   )
 }
 type Chat = { role: 'user' | 'assistant'; content: string }
-function Assistant({ p, requestText }: { p: Project; requestText?: { text: string } }) {
+function Assistant({
+  p,
+  requestText,
+  continuous,
+  enable,
+}: {
+  p: Project
+  requestText?: { text: string }
+  continuous: boolean
+  enable: (on: boolean) => void
+}) {
   const { proposal: q } = useStore()
   const [backend, setBackend] = useState(''),
     [prompt, set] = useState(''),
@@ -254,39 +271,108 @@ function Assistant({ p, requestText }: { p: Project; requestText?: { text: strin
   useEffect(() => {
     if (requestText) set(requestText.text.slice(0, 600))
   }, [requestText])
+  type Request = { p: Project; c?: Clip; now: number; label: string; note?: string }
   const worker = useRef<Worker | null>(null)
-  const request = useRef<{ p: Project; c?: Clip; now: number; label: string } | null>(null)
-  useEffect(() => () => worker.current?.terminate(), [])
+  const request = useRef<Request | null>(null)
+  const active = useRef<AbortController | null>(null)
+  const [gpu, chooseGPU] = useState(false)
+  useEffect(() => {
+    if (q) document.querySelector('.proposal')?.parentElement?.scrollTo({ top: 0 })
+  }, [q?.id])
+  const [queue, enqueue] = useState<string[]>([])
+  useEffect(
+    () => () => {
+      worker.current?.terminate()
+      worker.current = null
+      active.current?.abort()
+    },
+    [],
+  )
+  useEffect(() => {
+    if (!continuous) return
+    return watchNotes((id) => enqueue((old) => [...old, id]))
+  }, [continuous])
+  useEffect(() => {
+    if (!continuous || !queue.length || busy || q || request.current) return
+    const r = noteRequest(p, queue[0])
+    enqueue((old) => old.slice(1))
+    if (r) run(r)
+    else record('Skipped a resolved or detached note')
+  }, [continuous, queue, busy, q, p])
   function respond(content: string) {
-    chat((old) => [...old, { role: 'assistant', content }])
+    const r = request.current
+    request.current = null
+    active.current = null
+    chat((old) => [...old.slice(-15), { role: 'assistant', content }])
     status('')
+    if (r?.note && state().p === r.p && !state().proposal) postNote(content.slice(0, 1000), r.now, 'Agent')
+    if (r && !state().proposal) record(content, r.now, r.c?.id)
   }
-  async function propose(actions: unknown, label: string, base = p, c = selected(), now = clock.time) {
+  async function propose(
+    actions: unknown,
+    label: string,
+    r: Request = { p, c: selected(), now: clock.time, label },
+  ) {
+    const controller = new AbortController()
+    active.current = controller
+    request.current = r
     try {
       status('Preparing edit…')
-      const result = await transaction(label.slice(0, 90), planSteps(actions, c, now), revision(base))
-      respond(result.unchanged ? 'No changes needed.' : 'Review the draft before applying.')
+      const result = await transaction(
+        label.slice(0, 90),
+        planSteps(actions, r.c, r.now),
+        revision(r.p),
+        true,
+        { signal: controller.signal },
+      )
+      if (!controller.signal.aborted)
+        respond(result.unchanged ? 'No changes needed.' : 'Review the draft before applying.')
     } catch (e) {
-      respond(String(e))
+      if (!controller.signal.aborted) respond(String(e))
     }
   }
   function unload() {
     request.current = null
+    active.current?.abort()
+    active.current = null
     worker.current?.terminate()
     worker.current = null
     loaded(false)
     status('')
+    setBackend('')
   }
-  function load() {
+  function load(accelerate: boolean) {
     status('Loading Qwen…')
-    const w = (worker.current = new Worker(new URL('../workers/director.worker.ts', import.meta.url), {
-      type: 'module',
-    }))
-    w.onerror = (e) => {
+    function failed(reason: string) {
+      const pending = request.current
       unload()
-      respond(e.message || 'Could not load model')
+      if (accelerate && !pending) {
+        chooseGPU(false)
+        respond('WebGPU could not start. Retrying with the smaller CPU model.')
+        load(false)
+        return
+      }
+      request.current = pending
+      respond(
+        (/alloc|out of memory|memory access/i.test(reason)
+          ? 'The model ran out of memory. Close other tabs and retry.'
+          : 'Model unavailable. ' + reason.slice(0, 150)) + ' Quick commands still work here.',
+      )
+    }
+    let w: Worker
+    try {
+      w = worker.current = new Worker(new URL('../workers/director.worker.ts', import.meta.url), {
+        type: 'module',
+      })
+    } catch (e) {
+      failed(String(e))
+      return
+    }
+    w.onerror = (e) => {
+      if (worker.current === w) failed(e.message || 'Worker stopped')
     }
     w.onmessage = ({ data }) => {
+      if (worker.current !== w) return
       if (data.backend) {
         setBackend(data.backend)
         return
@@ -296,8 +382,8 @@ function Assistant({ p, requestText }: { p: Project; requestText?: { text: strin
         return
       }
       if (data.error) {
-        if (!request.current) unload()
-        respond(data.error)
+        if (data.planning && request.current && !/memory|alloc/i.test(data.error)) respond(data.error)
+        else failed(data.error)
         return
       }
       if (data.ready) {
@@ -305,32 +391,45 @@ function Assistant({ p, requestText }: { p: Project; requestText?: { text: strin
         status('')
         return
       }
-      const r = request.current!
-      respond(data.result.reply)
-      if (data.result.actions.length) void propose(data.result.actions, r.label, r.p, r.c, r.now)
+      const r = request.current
+      if (!r) return
+      if (data.result.actions.length) void propose(data.result.actions, r.label, r)
+      else respond(data.result.reply)
     }
-    w.postMessage({})
+    w.postMessage({ gpu: accelerate })
   }
-  function send() {
-    const c = selected(),
-      now = clock.time
-    request.current = { p, c, now, label: prompt }
+  function run(r: Request) {
+    const { now, c, label } = r
+    request.current = r
+    record(r.note ? 'Reviewing note · ' + label : 'Planning · ' + label, now, c?.id)
+    chat((old) => [...old.slice(-15), { role: 'user', content: label }])
+    const actions = quickPlan(label)
+    if (actions.length) {
+      void propose(actions, label, r)
+      return
+    }
+    if (!ready || !worker.current) {
+      respond(
+        'Try “zoom in 2x for 3 seconds”, “add a click”, “remove pauses” or “add pop captions”. Load Qwen for free-form requests.',
+      )
+      return
+    }
     status('Planning locally…')
-    worker.current!.postMessage({
-      prompt,
-      history: messages.slice(-4),
+    worker.current.postMessage({
+      prompt: label,
+      history: r.note ? [] : messages.slice(-2).map((m) => ({ ...m, content: m.content.slice(0, 200) })),
       context: {
         playhead: now,
-        duration: lengthOf(p),
+        duration: lengthOf(r.p),
         selected: c
-          ? { start: c.start, duration: c.duration, type: p.tracks.find((t) => t.id === c.track)?.type }
+          ? { start: c.start, duration: c.duration, type: r.p.tracks.find((t) => t.id === c.track)?.type }
           : null,
         sounds: sounds.slice(1).map((a) => a.name.slice(0, -4)),
       },
     })
-    chat([...messages, { role: 'user', content: prompt }])
-    set('')
   }
+  const changes = useMemo(() => (q ? diffClips(q.base, q.draft) : []), [q])
+  const first = changes[0]?.segments[0]
   return (
     <>
       {q && (
@@ -340,9 +439,35 @@ function Assistant({ p, requestText }: { p: Project; requestText?: { text: strin
             {lengthOf(q.base).toFixed(2)}s → {lengthOf(q.draft).toFixed(2)}s · {q.steps.length}{' '}
             {q.steps.length === 1 ? 'edit' : 'edits'}
           </p>
-          {q.base !== p ? <p>Timeline changed. Discard and plan again.</p> : <DraftFrame draft={q.draft} />}
+          {q.base !== p ? (
+            <p>Timeline changed. Discard and plan again.</p>
+          ) : (
+            <DraftFrame
+              key={q.id}
+              draft={q.draft}
+              initial={first ? first.start + first.duration / 2 : clock.time}
+            />
+          )}
           <details>
-            <summary>Inspect changes</summary>
+            <summary>
+              Inspect changes · {changes.length} {changes.length === 1 ? 'clip' : 'clips'}
+            </summary>
+            {changes.map(({ clip, kind, label, details, segments: [span] }) => (
+              <article className={'change ' + kind} key={clip.id}>
+                <button
+                  onClick={() => {
+                    ui({ draftCursor: { id: q.id, time: span.start + span.duration / 2 } })
+                    seek(span.start)
+                  }}
+                >
+                  {timecode(span.start, p.fps)} · {kind}
+                </button>
+                <p>{label}</p>
+                {details.map((d) => (
+                  <p key={d}>{d}</p>
+                ))}
+              </article>
+            ))}
             {q.steps.map((s, i) => (
               <p key={i}>{s}</p>
             ))}
@@ -362,6 +487,27 @@ function Assistant({ p, requestText }: { p: Project; requestText?: { text: strin
           </div>
         </article>
       )}
+      <label className="continuous">
+        <input
+          type="checkbox"
+          checked={continuous}
+          onChange={(e) => {
+            enable(e.target.checked)
+            if (!e.target.checked) {
+              enqueue([])
+              if (request.current?.note) unload()
+            }
+            record(e.target.checked ? 'Started listening for new notes' : 'Stopped listening for new notes')
+          }}
+        />{' '}
+        Continuous collaboration
+      </label>
+      <p>
+        {continuous
+          ? 'Listening for new notes in this tab. ' + (queue.length ? queue.length + ' waiting. ' : '')
+          : 'Respond to new notes while this project is open. '}
+        Review each draft before applying.
+      </p>
       <strong>Quick edits</strong>
       <p>
         {selected()
@@ -396,11 +542,16 @@ function Assistant({ p, requestText }: { p: Project; requestText?: { text: strin
       </div>
       {!ready && !busy && (
         <>
-          <p>
-            Qwen3 downloads once. WebGPU uses 1.7B (1.43 GB), CPU uses 0.6B (618 MB). Your prompts and media
-            stay on this device.
-          </p>
-          <button className="primary" onClick={load}>
+          <p>Quick commands work without a download. For free-form chat, load Qwen3 on this device.</p>
+          <select
+            aria-label="Local model"
+            value={gpu ? 'gpu' : 'cpu'}
+            onChange={(e) => chooseGPU(e.target.value === 'gpu')}
+          >
+            <option value="cpu">0.6B · CPU · 618 MB</option>
+            <option value="gpu">1.7B · WebGPU · 1.43 GB</option>
+          </select>
+          <button className="primary" onClick={() => load(gpu)}>
             Load local AI
           </button>
         </>
@@ -413,29 +564,53 @@ function Assistant({ p, requestText }: { p: Project; requestText?: { text: strin
       ))}
       {(ready || busy) && <small>{backend}</small>}
       {busy && <p role="status">{busy}</p>}
-      {ready && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            send()
-          }}
-        >
-          <textarea
-            aria-label="Ask local AI"
-            maxLength={600}
-            placeholder="Zoom in here and add a click"
-            value={prompt}
-            onChange={(e) => set(e.target.value)}
-          />
-          <button className="primary" disabled={!!busy || !!q || !prompt.trim()}>
-            Send
-          </button>
-        </form>
-      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!busy && !q && prompt.trim()) {
+            run({ p, c: selected(), now: clock.time, label: prompt.trim() })
+            set('')
+          }
+        }}
+      >
+        <textarea
+          aria-label="Ask local AI"
+          maxLength={600}
+          placeholder="Zoom in here and add a click"
+          value={prompt}
+          onChange={(e) => set(e.target.value)}
+        />
+        <button className="primary" disabled={!!busy || !!q || !prompt.trim()}>
+          Send
+        </button>
+      </form>
+    </>
+  )
+}
+function LiveActivity({ p }: { p: Project }) {
+  const { entries, focus } = useFeed()
+  return (
+    <>
+      <strong>Agent activity</strong>
+      <p>{focus?.label ?? 'Activity from this project appears here during this session.'}</p>
+      {entries.map((e, i) => (
+        <article key={e.at + '-' + i}>
+          <small>{new Date(e.at).toLocaleTimeString()}</small>
+          {e.time !== undefined && <button onClick={() => seek(e.time!)}>{timecode(e.time, p.fps)}</button>}
+          <p>{e.label}</p>
+          {e.progress != null && (
+            <div className="row">
+              <progress value={e.progress} max={100} />
+              {Math.round(e.progress)}%
+            </div>
+          )}
+        </article>
+      ))}
     </>
   )
 }
 export function Review() {
+  const [continuous, enable] = useState(false)
   const [requestText, ask] = useState<{ text: string }>()
   const { p, review } = useStore()
   return (
@@ -445,6 +620,7 @@ export function Review() {
           [
             ['Notes', MessageSquare],
             ['Assistant', Sparkles],
+            ['Activity', Activity],
             ['History', Clock3],
           ] as const
         ).map(([name, Icon]) => (
@@ -458,11 +634,17 @@ export function Review() {
         </button>
       </div>
       <div className="review-body" key={review}>
+        {review === 'Notes' && continuous && (
+          <button className="listening" onClick={() => ui({ review: 'Assistant' })}>
+            ● Local assistant listening · Settings
+          </button>
+        )}
         {review === 'Notes' && <Notes p={p} ask={(text) => ask({ text })} />}
+        {review === 'Activity' && <LiveActivity p={p} />}
         {review === 'History' && <History p={p} />}
       </div>
       <div className="review-body" hidden={review !== 'Assistant'}>
-        <Assistant p={p} requestText={requestText} />
+        <Assistant p={p} requestText={requestText} continuous={continuous} enable={enable} />
       </div>
     </aside>
   )

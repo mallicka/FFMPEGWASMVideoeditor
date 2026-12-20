@@ -63,3 +63,44 @@ export function planSteps(actions: unknown, selected: Clip | undefined, now: num
     }
   })
 }
+
+// Exact commands work without a model download. Never silently execute a partial match.
+export function quickPlan(input: string) {
+  const actions = []
+  for (const raw of input
+    .trim()
+    .replace(/[.!]$/, '')
+    .split(/\s+and\s+|,\s*/i)) {
+    const s = raw.trim().replace(/^please\s+/i, '')
+    const zoom =
+      /^zoom(?: in)?(?: here)?(?: (\d+(?:\.\d+)?)[x×])?(?: for (\d+(?:\.\d+)?)\s*(?:s|seconds?))?$/i.exec(s)
+    const sound =
+      /^(?:add |play |put )?(?:a )?(click|pop|whoosh|ding)(?: sound(?: effect)?)?(?: at (\d+(?:\.\d+)?)\s*(?:s|seconds?))?$/i.exec(
+        s,
+      )
+    const title = /^(?:add )?(?:a )?title "(.+)"$/i.exec(s)
+    if (zoom)
+      actions.push({
+        action: 'zoom',
+        scale: zoom[1] ? +zoom[1] : 1.5,
+        duration: zoom[2] ? +zoom[2] : undefined,
+      })
+    else if (sound)
+      actions.push({
+        action: 'sound',
+        name: sound[1][0].toUpperCase() + sound[1].slice(1).toLowerCase(),
+        at: sound[2] ? +sound[2] : undefined,
+      })
+    else if (title) actions.push({ action: 'title', text: title[1] })
+    else if (/^(?:remove|clean|cut|trim) (?:the )?(?:pauses|silence)$/i.test(s))
+      actions.push({ action: 'pauses' })
+    else if (/^(?:normalize|level) (?:the )?audio$/i.test(s)) actions.push({ action: 'normalize' })
+    else if (/^(?:(?:generate|add) )?(?:pop |kinetic )?captions$/i.test(s)) {
+      actions.push({ action: 'captions' })
+      if (/pop|kinetic/i.test(s)) actions.push({ action: 'highlight' })
+    } else if (/^(?:add )?(?:a )?(?:crossfade|dissolve)(?: transition)?$/i.test(s))
+      actions.push({ action: 'transition', name: 'Dissolve' })
+    else return []
+  }
+  return actions
+}

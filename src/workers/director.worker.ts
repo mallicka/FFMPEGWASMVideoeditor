@@ -1,8 +1,10 @@
 import { env, pipeline } from '@huggingface/transformers'
 env.allowLocalModels = false
-const load = async () => {
-  const adapter = await navigator.gpu?.requestAdapter()
-  const gpu = !!adapter?.features.has('shader-f16')
+if (env.backends.onnx.wasm) env.backends.onnx.wasm.numThreads = 1
+const load = async (gpu: boolean) => {
+  if (gpu && !(await navigator.gpu?.requestAdapter())?.features.has('shader-f16'))
+    throw Error('WebGPU unavailable')
+  let percent = -1
   self.postMessage({ backend: gpu ? 'Qwen3 1.7B · WebGPU' : 'Qwen3 0.6B · CPU' })
   return pipeline(
     'text-generation',
@@ -10,9 +12,16 @@ const load = async () => {
     {
       device: gpu ? 'webgpu' : 'wasm',
       dtype: gpu ? 'q4f16' : 'int8',
+      session_options: { enableCpuMemArena: false, enableMemPattern: false, graphOptimizationLevel: 'basic' },
       progress_callback: (event) => {
-        if (event.status === 'progress' && event.file.endsWith('.onnx'))
+        if (
+          event.status === 'progress' &&
+          event.file.endsWith('.onnx') &&
+          percent !== Math.round(event.progress)
+        ) {
+          percent = Math.round(event.progress)
           self.postMessage({ status: 'Loading weights · ' + Math.round(event.progress) + '%' })
+        }
       },
     },
   )
@@ -20,7 +29,7 @@ const load = async () => {
 let model: ReturnType<typeof load> | undefined
 self.onmessage = async ({ data }) => {
   try {
-    const pipe = await (model ??= load())
+    const pipe = await (model ??= load(!!data.gpu))
     if (!data.prompt) {
       self.postMessage({ ready: true })
       return
@@ -46,6 +55,7 @@ self.onmessage = async ({ data }) => {
     const text = String(out[0].generated_text.at(-1)?.content ?? '')
       .replace(/<think>[\s\S]*?<\/think>/g, '')
       .trim()
+    if (/<\/?think>/i.test(text)) throw Error('Incomplete response. Try a shorter instruction.')
     const start = text.indexOf('['),
       finish = text.lastIndexOf(']')
     if (start < 0 && text && !text.includes('{')) {
@@ -61,6 +71,6 @@ self.onmessage = async ({ data }) => {
       },
     })
   } catch (e) {
-    self.postMessage({ error: String(e) })
+    self.postMessage({ error: String(e), planning: !!data.prompt })
   }
 }

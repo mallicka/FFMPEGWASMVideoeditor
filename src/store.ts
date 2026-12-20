@@ -22,8 +22,9 @@ export const panels = ['Media', 'Audio', 'Text', 'Captions', 'Transitions', 'Fil
 export type Panel = (typeof panels)[number]
 export type Modal = 'agent' | 'projects' | 'export' | 'shortcuts' | 'record' | 'convert' | null
 type State = {
-  review?: 'Notes' | 'Assistant' | 'History'
+  review?: 'Activity' | 'Notes' | 'Assistant' | 'History'
   lastDecision?: { id: string; accepted: boolean; rollbackId?: string }
+  draftCursor?: { id: string; time: number }
   proposal?: { id: string; label: string; base: Project; draft: Project; steps: string[] }
   p: Project
   selected?: string

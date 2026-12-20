@@ -1,3 +1,4 @@
+import { record } from './activity'
 import { compareVersion } from './review'
 import { sounds } from './demo'
 import {
@@ -1218,10 +1219,28 @@ export async function transaction(
     options.signal?.throwIfAborted()
     if (!batchable.has(step.tool)) throw Error('Unsupported transaction step: ' + step.tool)
     const tool = tools.find((t) => t.name === step.tool)!
+    if (propose) {
+      const clip = base.clips.find((c) => c.id === step.args?.clipId)
+      const a = step.args
+      const time =
+        step.tool === 'add_zoom_keyframes' && clip && Array.isArray(a.keyframes)
+          ? clip.start + Number(a.keyframes[0]?.time)
+          : (a.start ?? a.startSec ?? clip?.start)
+      record(
+        'Preparing · ' + step.tool.replaceAll('_', ' '),
+        typeof time === 'number' && Number.isFinite(time) && time >= 0 && time <= lengthOf(base)
+          ? time
+          : clip?.start,
+        clip?.id,
+        (100 * results.length) / steps.length,
+      )
+    }
     const result = await tool.execute(step.args)
     const payload = JSON.parse(result.content[0].text)
     if (result.isError) throw Error(step.tool + ': ' + payload.error)
     results.push(payload)
+    if (propose && !options.signal?.aborted && state().p === base)
+      record(describeStep(step, base), undefined, undefined, (100 * results.length) / steps.length)
   }
   options.signal?.throwIfAborted()
   requireRevision(baseRevision)

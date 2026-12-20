@@ -19,6 +19,13 @@ export function notePosition(p: Project, n: ReviewNote) {
   }
   return null
 }
+// A note changes the revision seen by remote callers, but never replaces an edit.
+// Carry only note changes forward when the pending base is still current.
+function updateNotes(p: Project, notes: Project['notes']) {
+  const next = { ...p, notes, updated: Date.now() }
+  const q = state().proposal
+  ui({ p: next, ...(q?.base === p ? { proposal: { ...q, base: next, draft: { ...q.draft, notes } } } : {}) })
+}
 export function postNote(text: string, time = clock.time, author: ReviewNote['author'] = 'You') {
   const p = state().p
   if (!text.trim() || text.length > 1500 || !Number.isFinite(time) || time < 0 || time > lengthOf(p))
@@ -29,13 +36,16 @@ export function postNote(text: string, time = clock.time, author: ReviewNote['au
       ? { clipId: c.id, asset: c.asset, source: sourceAt(c, time) }
       : {}
   const note = { id: uid(), author, time, text: text.trim(), resolved: false, created: Date.now(), ...anchor }
-  ui({ p: { ...p, notes: [...(p.notes ?? []), note], updated: Date.now() } })
+  updateNotes(p, [...(p.notes ?? []), note])
   return note
 }
 export function resolveNote(id: string, resolved: boolean) {
   const p = state().p
   if (!p.notes?.some((n) => n.id === id)) throw Error('Unknown note')
-  ui({ p: { ...p, notes: p.notes.map((n) => (n.id === id ? { ...n, resolved } : n)), updated: Date.now() } })
+  updateNotes(
+    p,
+    p.notes.map((n) => (n.id === id ? { ...n, resolved } : n)),
+  )
 }
 function snapshot(p: Project, label: string): Version {
   const { clips, tracks, markers, ratio, fps, bg } = p

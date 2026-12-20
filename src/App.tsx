@@ -26,6 +26,7 @@ import { importFiles, proxies } from './engine/import'
 import { Button, drag } from './components/common'
 import { Rail, Library } from './components/Library'
 import { Viewer } from './components/Viewer'
+import { resumeAgent } from './agent'
 import { AgentButton } from './components/Agent'
 import { Review, ReviewButton } from './components/Review'
 import { Inspector } from './components/Inspector'
@@ -43,6 +44,9 @@ export default function App() {
     [over, dragging] = useState(false)
   const depth = useRef(0)
   useCutroomWebMCP()
+  useEffect(() => {
+    if (ready) void resumeAgent(p.id).catch(() => {})
+  }, [ready, p.id])
   const edits = p.clips.flatMap((c) => [c.start, end(c)]).sort((a, b) => a - b)
   const shuttle = (dir: number) =>
     play(dir * Math.min(4, state().rate * dir > 0 ? Math.abs(state().rate) * 2 : 1))

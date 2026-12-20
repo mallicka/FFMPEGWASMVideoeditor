@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
+import { useFeed } from '../activity'
+import { diffClips } from '../diff'
+import { useMemo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import {
   ArrowLeftRight,
   BetweenVerticalStart,
@@ -67,8 +69,21 @@ import { notePosition } from '../review'
 import { Wave } from './Library'
 
 export function Timeline() {
-  const { p, zoom, snap, blade, selected: id, silencePreview } = useStore(),
+  const { p, proposal, zoom, snap, blade, selected: id, silencePreview } = useStore(),
     c = selected()
+  const focus = useFeed((s) => s.focus)
+  const draft = proposal?.base === p ? proposal.draft : undefined
+  const { kinds, lanes } = useMemo(() => {
+    const changes = draft ? diffClips(p, draft) : []
+    const kinds = new Map(changes.map((x) => [x.clip.id, x.kind]))
+    const lanes = new Map<string, typeof changes>()
+    for (const x of changes) {
+      const key = x.clip.track + (x.kind === 'removed' ? '-removed' : '')
+      if (!lanes.has(key)) lanes.set(key, [])
+      lanes.get(key)!.push(x)
+    }
+    return { kinds, lanes }
+  }, [p, draft])
   const [add, menu] = useState(false),
     [mix, mixer] = useState(false),
     [guide, line] = useState<number>(),
@@ -84,7 +99,7 @@ export function Timeline() {
   const laneWidth = Math.max(1, width - gutter)
   const basePx = Math.max(1, (width - gutter - 34) / Math.max(10, len))
   const px = basePx * zoom
-  const total = Math.max(laneWidth, (len + 3) * px)
+  const total = Math.max(laneWidth, (Math.max(len, draft ? lengthOf(draft) : 0) + 3) * px)
   const baseTotal = Math.max(laneWidth, (len + 3) * basePx)
   const contentWidth = total + gutter
   const map = minimapWindow(scrollX || 0, laneWidth, total)
@@ -234,7 +249,14 @@ export function Timeline() {
         onKeyDown={(e) => {
           if (e.key === 'Enter') select(x)
         }}
-        className={'clip ' + tr.type + (id === x.id ? ' selected' : '') + (x.muted ? ' silent' : '')}
+        className={
+          'clip ' +
+          tr.type +
+          (id === x.id ? ' selected' : '') +
+          (x.muted ? ' silent' : '') +
+          (focus?.clipId === x.id ? ' agent-focus' : '') +
+          (kinds.has(x.id) ? ' diff-' + kinds.get(x.id) : '')
+        }
         style={{ left: x.start * px, width: Math.max(2, x.duration * px - 2) }}
         onPointerDown={(e) => manipulate(e, x, tr)}
         onDoubleClick={() => {
@@ -576,6 +598,58 @@ export function Timeline() {
               ))}
             </div>
           </div>
+          {Array.from(lanes, ([key, items]) => (
+            <div key={key} className="track diff-track">
+              <div className="trackhead row">
+                Draft ·{' '}
+                {items[0].clip.caption
+                  ? 'CC'
+                  : (draft?.tracks.find((t) => t.id === items[0].clip.track)?.name ?? items.length)}
+              </div>
+              <div className="lane">
+                {items.flatMap(({ clip, kind, label, fields, segments }) =>
+                  segments.map(({ start, duration, title }, i) => {
+                    const desc =
+                      kind +
+                      ' · ' +
+                      (title ? title + ' · ' : '') +
+                      label +
+                      (kind === 'changed' && !title
+                        ? ' · ' + fields.map((f) => f.replace(/([A-Z])/g, ' $1').toLowerCase()).join(', ')
+                        : '')
+                    return (
+                      <button
+                        className={'diff-block ' + kind}
+                        key={clip.id + i}
+                        title={desc}
+                        style={{
+                          left: start * px,
+                          width: Math.max(3, duration * px),
+                          paddingInline: duration * px < 18 ? 0 : 5,
+                        }}
+                        onClick={() => {
+                          ui({
+                            review: 'Assistant',
+                            mobile: 'inspector',
+                            draftCursor: { id: proposal!.id, time: start + duration / 2 },
+                          })
+                          seek(start)
+                        }}
+                      >
+                        {duration * px < 32
+                          ? kind === 'added'
+                            ? '+'
+                            : kind === 'removed'
+                              ? '−'
+                              : '~'
+                          : desc}
+                      </button>
+                    )
+                  }),
+                )}
+              </div>
+            </div>
+          ))}
           {p.tracks.map((t) => (
             <div
               key={t.id}
@@ -668,6 +742,11 @@ export function Timeline() {
               </div>
             </div>
           ))}
+          {focus?.time !== undefined && (
+            <div className="agent-line" style={{ left: gutter + px * focus.time }}>
+              <span>Agent</span>
+            </div>
+          )}
           <div className="playhead" ref={playhead}>
             <i onPointerDown={scrub} />
           </div>

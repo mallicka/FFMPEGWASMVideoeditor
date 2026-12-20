@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { TrustStore } from './trust.mjs'
 import { WebSocketServer, WebSocket } from 'ws'
 
 const secret = () => randomBytes(16).toString('base64url')
@@ -34,13 +35,20 @@ export class Bridge {
   timer = null
   ping = null
   onChange = () => {}
+  constructor(root) {
+    this.root = root
+  }
   async pair(origin) {
     validateOrigin(origin)
     if (this.server) throw Error('Disconnect the current session before pairing again.')
-    const key = secret()
+    this.trust = new TrustStore(origin, this.root)
+    const known = this.trust.read()
+    let key = secret()
+    let grant
+    let sessionEnd = 0
     const server = (this.server = new WebSocketServer({
       host: '127.0.0.1',
-      port: 0,
+      port: known.at(-1)?.port ?? 0,
       maxPayload: 8 * 1024 * 1024,
       perMessageDeflate: false,
       verifyClient: ({ origin: o, req }) =>
@@ -71,14 +79,38 @@ export class Bridge {
     const address = server.address()
     server.on('connection', (ws) => {
       const nonce = secret()
-      let expected
+      let expected, mode, deviceId, issuedKey, remembered
+      let resumable = false
       const timeout = setTimeout(() => ws.terminate(), 8000)
       this.clients.set(ws, timeout)
       ws.on('error', () => ws.terminate())
-      ws.on('close', () => {
+      ws.on('close', (code) => {
         clearTimeout(timeout)
         this.clients.delete(ws)
-        if (ws === this.socket) this.stop('editor disconnected')
+        if (ws !== this.socket) return
+        if (code === 4001 && grant?.remember) {
+          try {
+            this.trust.forget(grant.id)
+          } catch {
+            this.stop('could not remove trusted device')
+            return
+          }
+        }
+        if (!resumable || code === 4000 || code === 4001) {
+          this.stop('editor disconnected')
+          return
+        }
+        this.socket = null
+        this.current = null
+        clearInterval(this.ping)
+        clearTimeout(this.timer)
+        this.rejectPending('Connection interrupted. Check the timeline before retrying.')
+        this.status = 'reconnecting'
+        this.timer = setTimeout(
+          () => this.stop('reconnect expired'),
+          Math.max(0, Math.min(120000, sessionEnd - Date.now())),
+        )
+        this.changed()
       })
       ws.on('message', (raw, binary) => {
         try {
@@ -95,14 +127,29 @@ export class Bridge {
             typeof m.nonce === 'string' &&
             /^[a-f0-9]{32}$/.test(m.nonce)
           ) {
-            expected = proof(key, 'editor', origin, m.nonce, nonce)
-            ws.send(
-              JSON.stringify({
-                type: 'challenge',
-                nonce,
-                proof: proof(key, 'agent', origin, m.nonce, nonce),
-              }),
-            )
+            mode = m.mode
+            deviceId = m.deviceId
+            if (mode !== undefined) {
+              if (
+                !['session', 'remember', 'resume'].includes(mode) ||
+                typeof deviceId !== 'string' ||
+                !/^[a-f0-9]{32}$/.test(deviceId)
+              )
+                return ws.terminate()
+              resumable = true
+            }
+            let credential = key
+            if (mode === 'resume') {
+              const saved = grant ?? this.trust.read().find((d) => d.id === deviceId)
+              if (!saved || saved.id !== deviceId || saved.expires <= Date.now()) return ws.terminate()
+              credential = saved.key
+              remembered = saved
+            } else if (!key || grant) return ws.terminate()
+            const sign = (role) =>
+              proof(credential, resumable ? [role, mode, deviceId] : role, origin, m.nonce, nonce)
+            expected = sign('editor')
+            if (resumable && !remembered) issuedKey = sign('grant')
+            ws.send(JSON.stringify({ type: 'challenge', nonce, proof: sign('agent') }))
             return
           }
           if (
@@ -114,20 +161,36 @@ export class Bridge {
           )
             return ws.terminate()
           clearTimeout(timeout)
+          if (resumable) {
+            const remember = mode === 'remember'
+            const next = remembered ?? {
+              id: deviceId,
+              key: issuedKey,
+              port: address.port,
+              remember,
+              expires: Date.now() + (remember ? 30 * 86400000 : 7200000),
+            }
+            if (remember) this.trust.add(next)
+            grant = next
+          }
+          key = null
           this.socket = ws
           for (const other of server.clients) if (other !== ws) other.terminate()
           clearTimeout(this.timer)
-          this.timer = setTimeout(() => this.stop('session expired'), 2 * 60 * 60 * 1000)
+          sessionEnd ||= Math.min(Date.now() + 7200000, grant?.expires ?? Infinity)
+          this.timer = setTimeout(() => this.stop('session expired'), Math.max(0, sessionEnd - Date.now()))
           let alive = true
           ws.on('pong', () => {
             alive = true
           })
           this.ping = setInterval(() => {
-            if (!alive) return this.stop('editor timed out')
+            if (!alive) return ws.terminate()
             alive = false
             ws.ping()
           }, 20000)
-          ws.send(JSON.stringify({ type: 'paired' }))
+          ws.send(
+            JSON.stringify({ type: 'paired', ...(grant ? { sessionEnd, expires: grant.expires } : {}) }),
+          )
         } catch {
           ws.terminate()
         }
@@ -139,7 +202,10 @@ export class Bridge {
       code: address.port + '-' + key,
       expiresInSeconds: 180,
       cursor: this.cursor(),
-      instructions: 'Paste this code into Connect Agent in the intended tab. Never put it in a URL.',
+      trustedDevices: known.length,
+      instructions: known.length
+        ? 'Choose Reconnect in the original project, or pair a new device with this code.'
+        : 'Paste this code into Connect Agent in the intended tab. Never put it in a URL.',
     }
   }
   cursor() {
@@ -201,6 +267,13 @@ export class Bridge {
       ws.send(message)
     })
   }
+  rejectPending(reason) {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer)
+      p.reject(Error(reason))
+    }
+    this.pending.clear()
+  }
   stop(reason = 'disconnected') {
     clearTimeout(this.timer)
     clearInterval(this.ping)
@@ -209,15 +282,12 @@ export class Bridge {
     this.socket = null
     for (const [ws, timer] of this.clients) {
       clearTimeout(timer)
-      ws.terminate()
+      if (ws.readyState === WebSocket.OPEN) ws.close(4000)
+      else ws.terminate()
     }
     this.clients.clear()
     server?.close()
-    for (const p of this.pending.values()) {
-      clearTimeout(p.timer)
-      p.reject(Error(reason))
-    }
-    this.pending.clear()
+    this.rejectPending(reason)
     this.current = null
     this.status = reason
     this.changed()

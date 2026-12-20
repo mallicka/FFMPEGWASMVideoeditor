@@ -3,7 +3,8 @@ import { createInterface } from 'node:readline'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
-import { Bridge } from './bridge.mjs'
+import { TrustStore } from './trust.mjs'
+import { validateOrigin, Bridge } from './bridge.mjs'
 
 const bridge = new Bridge()
 const string = { type: 'string' },
@@ -20,6 +21,13 @@ const tools = [
     'Start a local one-time pairing. Give the code to the user to paste in Connect Agent. Use the exact editor origin.',
     { origin: string },
     ['origin'],
+    false,
+  ),
+  tool(
+    'progress',
+    'Share a brief public status or purpose for the edit, optionally a timeline second, clip ID and percentage. Do not send private reasoning.',
+    { summary: string, time: number, clipId: string, progress: number },
+    ['summary'],
     false,
   ),
   tool('status', 'Get connection, event cursor and most recent change.'),
@@ -88,6 +96,10 @@ async function run(name, args = {}, signal) {
 }
 
 async function main() {
+  if (process.argv[2] === '--forget') {
+    new TrustStore(validateOrigin(process.argv[3])).forget()
+    return
+  }
   if (process.argv[2] === '--interactive') {
     const print = (value) => console.log(JSON.stringify(value))
     print(await bridge.pair(process.argv[3]))

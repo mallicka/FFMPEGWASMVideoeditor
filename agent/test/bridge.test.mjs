@@ -80,7 +80,7 @@ test(
     await client.connect(transport)
     t.after(() => client.close())
     const names = (await client.listTools()).tools.map((t) => t.name)
-    assert.equal(names.length, 9)
+    assert.equal(names.length, 10)
     const call = (method, args = {}) => client.callTool({ name: 'cutroom_' + method, arguments: args })
     const value = async (method, args) => JSON.parse((await call(method, args)).content[0].text)
     const { code, cursor } = await value('pair', { origin })
@@ -123,3 +123,73 @@ test(
     assert.equal((await exit)[0], 0)
   },
 )
+
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+async function handshake(code, mode, deviceId, key = code.slice(code.indexOf('-') + 1)) {
+  const socket = open(code)
+  await once(socket, 'open')
+  const nonce = randomBytes(16).toString('hex')
+  write(socket, { type: 'hello', nonce, mode, deviceId })
+  const challenge = await read(socket)
+  const sign = (role) =>
+    createHmac('sha256', key)
+      .update(JSON.stringify(['cutroom/1', [role, mode, deviceId], origin, nonce, challenge.nonce]))
+      .digest('hex')
+  assert.equal(challenge.proof, sign('agent'))
+  write(socket, { type: 'verify', proof: sign('editor') })
+  const response = await read(socket)
+  assert.equal(response.type, 'paired')
+  assert.ok(response.sessionEnd <= response.expires)
+  write(socket, { type: 'change', event: { revision: 'r' } })
+  return { socket, key: mode === 'resume' ? key : sign('grant') }
+}
+for (const mode of ['remember', 'session'])
+  test(
+    mode + ' resumes after interruption, scopes persistence, and revokes access',
+    { timeout: 6000 },
+    async (t) => {
+      const root = mkdtempSync(join(tmpdir(), 'cutroom-'))
+      const b = new Bridge(root)
+      t.after(() => {
+        b.stop()
+        rmSync(root, { recursive: true, force: true })
+      })
+      const { code } = await b.pair(origin)
+      const deviceId = randomBytes(16).toString('hex')
+      const { socket, key } = await handshake(code, mode, deviceId)
+      const change = await b.wait(b.session + ':1', 1)
+      assert.equal(change.status, 'connected')
+      const waiting = b.wait(b.cursor())
+      const pending = b.request('snapshot')
+      await read(socket)
+      socket.terminate()
+      await assert.rejects(pending, /interrupted/)
+      assert.equal((await waiting).status, 'reconnecting')
+      assert.equal(b.trust.read().length, mode === 'remember' ? 1 : 0)
+      const resumed = await handshake(code, 'resume', deviceId, key)
+      const closed = once(b.socket, 'close')
+      resumed.socket.close(4000)
+      await closed
+      assert.equal(b.server, null)
+      const next = await b.pair(origin)
+      if (mode === 'remember') {
+        assert.equal(next.trustedDevices, 1)
+        assert.equal(statSync(b.trust.file).mode & 0o777, 0o600)
+        assert.equal(next.code.split('-')[0], code.split('-')[0])
+        const saved = await handshake(next.code, 'resume', deviceId, key)
+        const revoked = once(b.socket, 'close')
+        saved.socket.close(4001)
+        await revoked
+        assert.deepEqual(b.trust.read(), [])
+      }
+      const fresh = b.server ? next : await b.pair(origin)
+      const invalid = open(fresh.code)
+      await once(invalid, 'open')
+      write(invalid, { type: 'hello', mode: 'resume', deviceId, nonce: randomBytes(16).toString('hex') })
+      await once(invalid, 'close')
+      assert.equal(b.status, 'pairing')
+    },
+  )

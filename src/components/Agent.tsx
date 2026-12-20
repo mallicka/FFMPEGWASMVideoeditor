@@ -1,12 +1,20 @@
 import { useEffect, useState } from 'react'
 import { Cable, Check, Copy, LockKeyhole, Unplug } from 'lucide-react'
 import { connectAgent, disconnectAgent, useConnection } from '../agent'
+import { forgetGrant, readGrant, type Grant } from '../trust'
 import { modal, useStore } from '../store'
 
 export function AgentButton() {
   const { status, activity } = useConnection()
   const connected = status === 'connected'
-  const text = connected ? 'Agent connected' : status === 'pairing' ? 'Pairing…' : 'Connect Agent'
+  const text =
+    status === 'reconnecting'
+      ? 'Reconnecting…'
+      : connected
+        ? 'Agent connected'
+        : status === 'pairing'
+          ? 'Pairing…'
+          : 'Connect Agent'
   return (
     <button
       type="button"
@@ -21,8 +29,10 @@ export function AgentButton() {
   )
 }
 export function AgentDialog() {
-  const name = useStore((s) => s.p.name)
-  const { status, activity, frames, error } = useConnection()
+  const { id, name } = useStore((s) => s.p)
+  const [known, saveKnown] = useState<Grant>()
+  const [remember, trust] = useState(false)
+  const { status, activity, frames, error, trusted } = useConnection()
   const [code, setCode] = useState(''),
     [visual, setVisual] = useState(false),
     [message, setMessage] = useState(''),
@@ -36,6 +46,12 @@ export function AgentDialog() {
   useEffect(() => {
     if (status === 'connected') setCode('')
   }, [status])
+  useEffect(() => {
+    if (status === 'idle')
+      void readGrant(id)
+        .then((g) => saveKnown(g?.remember ? g : undefined))
+        .catch(() => saveKnown(undefined))
+  }, [id, status])
   async function copy() {
     try {
       await navigator.clipboard.writeText(request)
@@ -48,7 +64,13 @@ export function AgentDialog() {
   if (status !== 'idle')
     return (
       <>
-        <h2>{status === 'connected' ? 'Agent connected' : 'Pairing with agent…'}</h2>
+        <h2>
+          {status === 'reconnecting'
+            ? 'Reconnecting…'
+            : status === 'connected'
+              ? 'Agent connected'
+              : 'Pairing with agent…'}
+        </h2>
         <section className="agent-card">
           <strong>{name}</strong>
           <p className="agent-activity" role="status">
@@ -61,9 +83,20 @@ export function AgentDialog() {
           edit.
         </p>
         <p>
-          Switching projects, reloading or closing this tab ends the session. A connection lasts up to two
-          hours.
+          Reloading this tab resumes the session for up to two hours. Disconnect or switch projects to end it.{' '}
+          {trusted && 'This device is remembered for 30 days.'}
         </p>
+        {trusted && status === 'connected' && (
+          <button
+            className="outline"
+            onClick={() => {
+              disconnectAgent(true)
+              modal(null)
+            }}
+          >
+            Disconnect and forget device
+          </button>
+        )}
         <div className="row">
           <button
             className="outline"
@@ -93,6 +126,42 @@ export function AgentDialog() {
           which edits to apply.
         </p>
       </section>
+      {known && (
+        <section className="agent-card">
+          <strong>Trusted companion</strong>
+          <p>
+            Start the same local companion, then reconnect without a code. Expires{' '}
+            {new Date(known.expires).toLocaleDateString()}.
+          </p>
+          <div className="row">
+            <button
+              className="primary"
+              onClick={() => {
+                try {
+                  connectAgent(known, visual)
+                } catch (e) {
+                  setMessage(String(e))
+                }
+              }}
+            >
+              Reconnect
+            </button>
+            <button
+              className="outline"
+              onClick={async () => {
+                await forgetGrant(id)
+                saveKnown(undefined)
+              }}
+            >
+              Forget here
+            </button>
+          </div>
+        </section>
+      )}
+      <label>
+        <input type="checkbox" checked={visual} onChange={(e) => setVisual(e.target.checked)} /> Allow
+        rendered frames on request
+      </label>
       <div className="agent-step">
         <strong>1 · Ask your agent for a code</strong>
         <p>
@@ -110,7 +179,7 @@ export function AgentDialog() {
           e.preventDefault()
           try {
             setMessage('')
-            connectAgent(code, visual)
+            connectAgent(code, visual, remember)
           } catch (e) {
             setMessage(e instanceof Error ? e.message : 'Connection failed')
           }
@@ -133,8 +202,8 @@ export function AgentDialog() {
           />
         </label>
         <label>
-          <input type="checkbox" checked={visual} onChange={(e) => setVisual(e.target.checked)} /> Allow
-          rendered frames on request
+          <input type="checkbox" checked={remember} onChange={(e) => trust(e.target.checked)} /> Remember this
+          device for 30 days
         </label>
         <p className="agent-limit">
           <LockKeyhole size={15} />
