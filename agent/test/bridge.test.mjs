@@ -104,3 +104,22 @@ test(
     assert.equal((await call('snapshot')).isError, true)
   },
 )
+
+test(
+  'interactive process exits when disconnected even if its input pipe stays open',
+  { timeout: 5000 },
+  async (t) => {
+    const { spawn } = await import('node:child_process')
+    const child = spawn(process.execPath, [
+      process.env.CUTROOM_BUNDLE ?? fileURLToPath(new URL('../index.mjs', import.meta.url)),
+      '--interactive',
+      origin,
+    ])
+    t.after(() => child.kill())
+    const exit = once(child, 'exit')
+    const [first] = await once(child.stdout, 'data')
+    assert.equal(JSON.parse(first.toString()).origin, origin)
+    child.stdin.write(JSON.stringify({ method: 'disconnect' }) + '\n')
+    assert.equal((await exit)[0], 0)
+  },
+)

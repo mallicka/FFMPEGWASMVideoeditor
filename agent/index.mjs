@@ -90,11 +90,12 @@ async function run(name, args = {}, signal) {
 async function main() {
   if (process.argv[2] === '--interactive') {
     const print = (value) => console.log(JSON.stringify(value))
-    bridge.onChange = (s) => {
-      if (s.status !== 'pairing') print({ change: s })
-    }
     print(await bridge.pair(process.argv[3]))
     const lines = createInterface({ input: process.stdin, terminal: false })
+    bridge.onChange = (s) => {
+      print({ change: s })
+      if (!bridge.server) lines.close()
+    }
     for await (const line of lines) {
       try {
         const { method, ...args } = JSON.parse(line)
@@ -105,7 +106,9 @@ async function main() {
         print({ error: e.message })
       }
     }
-    bridge.stop()
+    if (bridge.server) bridge.stop()
+    lines.close()
+    process.stdin.destroy()
     return
   }
   const server = new Server({ name: 'cutroom-agent', version: '1.0.0' }, { capabilities: { tools: {} } })
