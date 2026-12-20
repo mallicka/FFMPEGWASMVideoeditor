@@ -2115,3 +2115,351 @@ kbd {
   pointer-events: none;
   z-index: 3;
 }
+
+.review-toggle {
+  font-weight: 600;
+  padding: 8px;
+  position: relative;
+}
+.review-toggle b {
+  background: var(--accent);
+  color: white;
+  border-radius: 12px;
+  min-width: 16px;
+  font-size: 11px;
+  padding: 2px;
+}
+.review-toggle.active,
+.review-tabs .active {
+  color: #be3c15;
+  background: var(--tint);
+}
+.review-tabs {
+  display: flex;
+  justify-content: space-between;
+  min-height: 52px;
+  padding: 8px;
+  gap: 3px;
+  border-bottom: 1px solid var(--line);
+}
+.review-tabs button {
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+  padding: 3px 6px;
+  flex: 1;
+}
+.review-tabs button:last-child {
+  flex: 0;
+}
+.review-body {
+  overflow: auto;
+  padding: 15px;
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
+.review-body:empty {
+  display: none;
+}
+.review-body p {
+  line-height: 1.5;
+  color: #626872;
+  margin: 6px 0 11px;
+  white-space: pre-wrap;
+}
+.review-body article {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.review-body article p {
+  color: var(--ink);
+}
+.review-body .resolved {
+  opacity: 0.6;
+}
+.review-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.review-body button {
+  padding: 6px 8px;
+  font-weight: 600;
+  font-size: 11px;
+}
+.review-body .primary {
+  min-height: 30px;
+  height: auto;
+  color: white;
+}
+.review-body input,
+.review-body textarea,
+.sound-search {
+  font: inherit;
+  display: block;
+  width: 100%;
+  padding: 9px;
+  margin: 8px 0;
+}
+.review-body textarea {
+  min-height: 70px;
+  resize: vertical;
+}
+.review-body form,
+.quick {
+  margin-bottom: 17px;
+}
+.quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.quick button {
+  background: var(--soft);
+}
+.review-body .proposal {
+  padding: 12px;
+  border-radius: 10px;
+  background: #fff6f1;
+  border: 1px solid #ffd6c8;
+  margin-bottom: 16px;
+}
+.proposal canvas {
+  width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+  background: black;
+  border-radius: 6px;
+}
+.proposal summary {
+  cursor: pointer;
+  margin: 12px 0;
+}
+.review-body code {
+  color: #aa3819;
+  font-size: 11px;
+}
+.note-pin {
+  position: absolute;
+  bottom: 0;
+  transform: translateX(-50%);
+  z-index: 2;
+  color: #fff;
+  background: #6c47bf;
+  border: 1px solid white;
+  width: 15px;
+  height: 15px;
+  font-size: 8px;
+  border-radius: 50% 50% 50% 1px;
+}
+.note-pin:hover:not(:disabled) {
+  background: #392071;
+}
+@media (max-width: 1120px) {
+  .review-toggle span {
+    display: none;
+  }
+}
+
+.agent-toggle {
+  font-size: 12px;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.agent-toggle.connected {
+  background: #e5f6ef;
+  color: #086341;
+  border-color: #caebdb;
+}
+.agent-toggle.connected i {
+  width: 8px;
+  height: 8px;
+  border-radius: 100%;
+  background: #169665;
+}
+.agent-card,
+.agent-form,
+.agent-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-card {
+  padding: 15px;
+  border-radius: 12px;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+.agent-step button {
+  align-self: flex-start;
+}
+.agent-form {
+  gap: 15px;
+}
+.agent-form label {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.agent-form input[type='checkbox'] {
+  accent-color: var(--accent);
+  vertical-align: middle;
+}
+.agent-form input[type='password'] {
+  padding: 10px;
+}
+.agent-form p,
+.agent-step p,
+.agent-card p {
+  font-size: 12px;
+  line-height: 1.55;
+  color: #545760;
+  overflow-wrap: anywhere;
+}
+.agent-form [role='alert'] {
+  color: #b93816;
+  user-select: text;
+}
+.agent-limit {
+  display: flex;
+  gap: 8px;
+}
+.agent-limit svg {
+  flex-shrink: 0;
+}
+header:has(.agent-toggle) .projecttitle {
+  position: static;
+  transform: none;
+  min-width: 0;
+}
+header:has(.agent-toggle) .projecttitle button {
+  min-width: 0;
+}
+@media (max-width: 1130px) {
+  .agent-toggle span {
+    display: none;
+  }
+  .agent-toggle {
+    padding: 0 9px;
+  }
+}
+@media (max-width: 480px) {
+  header:has(.agent-toggle) .brand,
+  header:has(.agent-toggle) .install {
+    display: none;
+  }
+  header:has(.agent-toggle) {
+    gap: 2px;
+  }
+}
+.review-pane .review-tabs button {
+  padding-inline: 3px;
+}
+.continuous {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  margin-top: 8px;
+}
+.review-body .continuous input {
+  width: auto;
+  accent-color: var(--accent);
+}
+.review-body select {
+  width: 100%;
+  margin: 0 0 8px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: white;
+}
+.review-body progress {
+  max-width: 75%;
+  accent-color: #7152bb;
+}
+.agent-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  pointer-events: none;
+  z-index: 6;
+  background: #7450cc;
+}
+.agent-line span {
+  position: absolute;
+  top: 14px;
+  padding: 2px 6px;
+  background: #7450cc;
+  color: white;
+  font:
+    600 10px Inter,
+    sans-serif;
+  border-radius: 0 4px 4px 0;
+}
+.clip.agent-focus {
+  box-shadow: inset 0 0 0 3px #7450cc;
+}
+.track.diff-track {
+  height: 26px;
+}
+.diff-track .trackhead {
+  color: #67528a;
+  font-weight: 600;
+}
+.diff-track .lane {
+  background: #faf8ff;
+  cursor: default;
+}
+.diff-block {
+  position: absolute;
+  display: block;
+  top: 2px;
+  bottom: 2px;
+  padding: 2px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+  border-left: 3px solid currentColor;
+  white-space: nowrap;
+  border-radius: 4px;
+}
+.diff-block.changed,
+.change.changed button {
+  color: #744a06;
+  background: #ffebbd;
+}
+.diff-block.removed,
+.change.removed button {
+  color: #952d41;
+  background: #ffdbe2;
+  text-decoration: line-through;
+}
+.diff-block.added,
+.change.added button {
+  color: #006447;
+  background: #c9f5e1;
+}
+.clip.diff-changed {
+  outline: 2px dashed #cc8313;
+  outline-offset: -2px;
+}
+.clip.diff-removed {
+  outline: 2px dashed #c23553;
+  outline-offset: -2px;
+  opacity: 0.65;
+}
+.review-body .change p {
+  font-size: 11px;
+  margin: 4px 0;
+}
+.review-body .listening {
+  width: 100%;
+  margin-bottom: 12px;
+  background: #e6f7ef;
+  color: #196343;
+}

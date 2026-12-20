@@ -1,3 +1,16 @@
+import { record } from './activity'
+import { compareVersion } from './review'
+import { sounds } from './demo'
+import {
+  revision,
+  requireRevision,
+  commit,
+  checkpoint,
+  restore,
+  postNote,
+  notePosition,
+  resolveNote,
+} from './review'
 import { useEffect } from 'react'
 import {
   transitions,
@@ -52,6 +65,7 @@ export type CutroomWebMCPOptions = {
   runPauseDetector?: (
     clip: Clip,
     opts: { thresholdDb: number; minPauseSec: number },
+    signal?: AbortSignal,
   ) => Promise<[number, number][]>
   runExport?: (project: Project, settings: Settings) => Promise<{ filename: string; bytes?: number }>
 }
@@ -115,47 +129,32 @@ function filenameFor(p: Project, format: Settings['format']) {
   return (p.name || 'Untitled').replace(/[\\/:*?"<>|]/g, '-') + '.' + format
 }
 
-async function defaultPauseDetector(
-  source: Clip,
-  opts: { thresholdDb: number; minPauseSec: number },
-): Promise<[number, number][]> {
-  const p = state().p
-  const input = {
-    ...p,
-    tracks: p.tracks.map((t) => ({ ...t, muted: false, solo: false, gain: 100 })),
-    clips: [{ ...source, muted: false, volume: 100, fadeIn: 0, fadeOut: 0, keys: {} }],
+type Analysis = { words: Word[]; ranges: [number, number][]; peak: number }
+async function analyze<K extends keyof Analysis>(
+  input: { p: Project; mode: 'transcribe' | 'silence' | 'peak'; threshold?: number; min?: number },
+  field: K,
+  signal?: AbortSignal,
+): Promise<Analysis[K]> {
+  signal?.throwIfAborted()
+  const worker = new Worker(new URL('./workers/speech.worker.ts', import.meta.url), { type: 'module' })
+  let abort: () => void = () => {}
+  try {
+    return await new Promise<Analysis[K]>((resolve, reject) => {
+      abort = () => reject(signal?.reason)
+      signal?.addEventListener('abort', abort, { once: true })
+      worker.onmessage = ({ data }) => {
+        if (data?.message) return
+        if (data?.error || data?.[field] == null) reject(Error(data?.error || 'Audio analysis failed'))
+        else resolve(data[field])
+      }
+      worker.onerror = (e) => reject(Error(e.message || 'Speech worker failed'))
+      worker.onmessageerror = () => reject(Error('Invalid analysis result'))
+      worker.postMessage(input)
+    })
+  } finally {
+    signal?.removeEventListener('abort', abort)
+    worker.terminate()
   }
-  return new Promise<[number, number][]>((resolve, reject) => {
-    const worker = new Worker(new URL('./workers/speech.worker.ts', import.meta.url), {
-      type: 'module',
-    })
-    const finish = () => worker.terminate()
-    worker.onmessage = ({ data }: MessageEvent) => {
-      if (data?.message) return
-      if (data?.error) {
-        finish()
-        reject(new Error(String(data.error)))
-        return
-      }
-      if (data?.ranges) {
-        finish()
-        resolve(data.ranges as [number, number][])
-        return
-      }
-      finish()
-      reject(new Error('Pause detection failed'))
-    }
-    worker.onerror = (event: ErrorEvent) => {
-      finish()
-      reject(new Error(event.message || 'Speech worker failed'))
-    }
-    worker.postMessage({
-      p: input,
-      threshold: opts.thresholdDb,
-      min: opts.minPauseSec,
-      mode: 'silence',
-    })
-  })
 }
 
 async function defaultExport(
@@ -197,12 +196,14 @@ async function defaultExport(
   })
 }
 
-function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[] {
-  const runPauseDetector = options.runPauseDetector ?? defaultPauseDetector
+const live = { state, edit, select, ui }
+function buildTools(options: CutroomWebMCPOptions, scope = live): ModelContextToolDefinition[] {
+  const { state, edit, select, ui } = scope
+
   const runExport = options.runExport ?? defaultExport
 
   return [
-    ...productionTools(),
+    ...productionTools(scope, options.signal),
     {
       name: 'get_timeline_state',
       description:
@@ -221,6 +222,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
         const p = state().p
         const includeTranscript = optionalBoolean(input.includeTranscript, 'includeTranscript') ?? false
         const payload: Record<string, unknown> = {
+          revision: revision(p),
           name: p.name,
           duration: lengthOf(p),
           fps: p.fps,
@@ -440,7 +442,14 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
         if (minPauseSec <= 0) throw new Error('minPauseSec must be > 0')
         if (paddingMs < 0) throw new Error('paddingMs must be >= 0')
 
-        const raw = await runPauseDetector(c, { thresholdDb, minPauseSec })
+        const raw = options.runPauseDetector
+          ? await options.runPauseDetector(c, { thresholdDb, minPauseSec }, options.signal)
+          : await analyze(
+              { p: isolated(p, c), mode: 'silence', threshold: thresholdDb, min: minPauseSec },
+              'ranges',
+              options.signal,
+            )
+        options.signal?.throwIfAborted()
         const pad = Math.max(0, paddingMs) / 1000
         const ranges = raw
           .map(([s, e]) => [Math.max(0, s + pad), Math.min(e - pad, c.duration)] as [number, number])
@@ -801,7 +810,7 @@ export function registerCutroomWebMCP(options?: CutroomWebMCPOptions): AbortCont
       })
     }
   }
-  for (const tool of buildTools(options ?? {})) {
+  for (const tool of editorTools(options ?? {})) {
     modelContext.registerTool(tool, { signal: controller.signal })
   }
   return controller
@@ -830,7 +839,7 @@ function bounded(v: unknown, name: string, min: number, max: number) {
   return n
 }
 
-function productionTools(): ModelContextToolDefinition[] {
+function productionTools({ state, edit }: typeof live, signal?: AbortSignal): ModelContextToolDefinition[] {
   const str = { type: 'string' },
     num = { type: 'number' },
     clipId = str
@@ -866,6 +875,38 @@ function productionTools(): ModelContextToolDefinition[] {
     return { p, c, update }
   }
   return [
+    tool(
+      'add_sound_effect',
+      'Place a built-in effect on an unlocked audio layer. See get_review_state for names. Volume is a percentage.',
+      { name: { ...str, enum: sounds.slice(1).map((a) => a.name.slice(0, -4)) }, start: num, volume: num },
+      ['name', 'start'],
+      (input) => {
+        const p = state().p
+        const a = sounds
+          .slice(1)
+          .find((x) => x.name.toLowerCase() === String(input.name).toLowerCase() + '.wav')
+        if (!a) throw Error('Unknown sound')
+        const start = bounded(input.start, 'start', 0, lengthOf(p))
+        const row = p.tracks.find(
+          (t) =>
+            t.type === 'audio' &&
+            !t.locked &&
+            !t.muted &&
+            !p.clips.some((c) => c.track === t.id && c.start < start + a.duration && end(c) > start),
+        )
+        const { track, tracks } = row ? { track: row, tracks: p.tracks } : newTrack('audio', p)
+        const c = clip(track.id, start, a.duration, {
+          asset: a.id,
+          volume: bounded(input.volume ?? 35, 'volume', 0, 100),
+        })
+        edit({
+          tracks,
+          assets: p.assets.some((x) => x.id === a.id) ? p.assets : [...p.assets, a],
+          clips: [...p.clips, c],
+        })
+        return ok({ clipId: c.id })
+      },
+    ),
     tool(
       'import_media',
       'Stage local files on input#cutroom-webmcp-files first. Append media by default or open one .cutroom archive as a new project.',
@@ -904,7 +945,11 @@ function productionTools(): ModelContextToolDefinition[] {
           p.tracks.some((t) => t.name === 'Auto captions' && t.locked)
         )
           throw Error('Need audio and an unlocked caption track')
-        const raw = input.words === undefined ? await transcribe(p, c) : input.words
+        const raw =
+          input.words === undefined
+            ? await analyze({ p: isolated(p, c), mode: 'transcribe' }, 'words', signal)
+            : input.words
+        signal?.throwIfAborted()
         if (!Array.isArray(raw) || !raw.length) throw Error('No words')
         let previous = 0
         const words: Word[] = raw.map((w) => {
@@ -992,7 +1037,7 @@ function productionTools(): ModelContextToolDefinition[] {
         if (input.assetId !== undefined && (!asset || input.text !== undefined))
           throw Error('Provide text or an image asset')
         const text = asset ? undefined : stringValue(input.text, 'text')
-        const { tracks, track } = newTrack(asset ? 'video' : 'text')
+        const { tracks, track } = newTrack(asset ? 'video' : 'text', p)
         const start = bounded(input.start, 'start', 0, 86400),
           duration = bounded(input.duration, 'duration', 0.1, 86400),
           y = bounded(input.y ?? 0, 'y', -2000, 2000),
@@ -1050,13 +1095,8 @@ function productionTools(): ModelContextToolDefinition[] {
         if (!assetFor(p, c)?.audio || c.keys.volume?.length)
           throw Error('Need audio without volume automation')
         const db = bounded(input.targetPeakDb ?? -2, 'targetPeakDb', -24, 0)
-        const { mix, rate } = await import('./engine/audio')
-        const source = isolated(p, c)
-        let peak = 0
-        for (let i = 0; i < c.duration; i++) {
-          const samples = await mix(source, c.start + i, rate)
-          for (const v of samples) peak = Math.max(peak, Math.abs(v))
-        }
+        const peak = await analyze({ p: isolated(p, c), mode: 'peak' }, 'peak', signal)
+        signal?.throwIfAborted()
         if (!peak) throw Error('Silent clip')
         return update({
           volume: Math.min(200, (100 * 10 ** (db / 20)) / peak),
@@ -1088,23 +1128,6 @@ function isolated(p: Project, c: Clip): Project {
     clips: [{ ...c, muted: false, volume: 100, fadeIn: 0, fadeOut: 0, keys: {} }],
   }
 }
-function transcribe(p: Project, c: Clip) {
-  return new Promise<Word[]>((resolve, reject) => {
-    const worker = new Worker(new URL('./workers/speech.worker.ts', import.meta.url), { type: 'module' })
-    worker.onmessage = ({ data }) => {
-      if (data.message) return
-      worker.terminate()
-      if (data.error) reject(Error(data.error))
-      else resolve(data.words)
-    }
-    worker.onerror = (e) => {
-      worker.terminate()
-      reject(Error(e.message))
-    }
-    worker.postMessage({ p: isolated(p, c), mode: 'transcribe' })
-  })
-}
-
 // Keep the most recent export available for browsers that suppress automatic downloads.
 function downloadExport(blob: Blob, filename: string) {
   const old = document.getElementById('cutroom-last-export') as HTMLAnchorElement | null
@@ -1123,4 +1146,252 @@ function downloadExport(blob: Blob, filename: string) {
     URL.revokeObjectURL(anchor.href)
     anchor.remove()
   }, 600000)
+}
+
+export type EditStep = { tool: string; args: Record<string, unknown> }
+export const batchable: ReadonlySet<string> = new Set([
+  'split_and_trim_clip',
+  'ripple_delete_range',
+  'remove_pauses',
+  'edit_captions',
+  'add_overlay_or_broll',
+  'generate_captions',
+  'add_zoom_keyframes',
+  'apply_transition',
+  'add_motion_graphic',
+  'enhance_audio',
+  'add_sound_effect',
+])
+
+// Private project references isolate asynchronous analysis. Only commit publishes to Zustand.
+export async function transaction(
+  label: string,
+  steps: EditStep[],
+  baseRevision: string,
+  propose = true,
+  options: CutroomWebMCPOptions = {},
+) {
+  requireRevision(baseRevision)
+  if (!Array.isArray(steps) || !steps.length || steps.length > 40) throw Error('Provide 1–40 steps')
+  if (propose && state().proposal) throw Error('Review or discard the current proposal first')
+  const initial = state(),
+    base = initial.p
+  let draft = base,
+    selection: Clip | undefined
+  const scope: typeof live = {
+    state: () => ({ ...initial, p: draft }),
+    edit: (changes) => {
+      draft = { ...draft, ...changes }
+    },
+    select: (c) => {
+      selection = c
+    },
+    ui: () => {},
+  }
+  const tools = buildTools(options, scope)
+  const results: Record<string, unknown>[] = []
+  const descriptions: string[] = []
+  for (const step of steps) {
+    options.signal?.throwIfAborted()
+    if (!batchable.has(step.tool)) throw Error('Unsupported transaction step: ' + step.tool)
+    const before = draft
+    const tool = tools.find((t) => t.name === step.tool)!
+    if (propose) {
+      const clip = before.clips.find((c) => c.id === step.args?.clipId)
+      const a = step.args
+      const time =
+        step.tool === 'add_zoom_keyframes' && clip && Array.isArray(a.keyframes)
+          ? clip.start + Number(a.keyframes[0]?.time)
+          : (a.start ?? a.startSec ?? clip?.start)
+      record(
+        'Preparing · ' + step.tool.replaceAll('_', ' '),
+        typeof time === 'number' && Number.isFinite(time) && time >= 0 && time <= lengthOf(before)
+          ? time
+          : clip?.start,
+        clip?.id,
+        (100 * results.length) / steps.length,
+      )
+    }
+    const result = await tool.execute(step.args)
+    options.signal?.throwIfAborted()
+    const payload = JSON.parse(result.content[0].text)
+    if (result.isError) throw Error(step.tool + ': ' + payload.error)
+    results.push(payload)
+    if (propose && state().p === base) {
+      const description = describeStep(step, before)
+      descriptions.push(description)
+      record(description, undefined, undefined, (100 * results.length) / steps.length)
+    }
+  }
+  options.signal?.throwIfAborted()
+  requireRevision(baseRevision)
+  if (draft === base) return { results, unchanged: true }
+  if (propose) {
+    if (state().proposal) throw Error('A newer proposal is waiting')
+    const id = uid()
+    ui({
+      proposal: { id, label, base, draft, steps: descriptions },
+      review: 'Assistant',
+      mobile: 'inspector',
+    })
+    return { results, proposalId: id }
+  }
+  const rollbackId = commit(base, draft, label)
+  if (selection) select(selection)
+  return { results, rollbackId, revision: revision(state().p) }
+}
+
+export function editorTools(options: CutroomWebMCPOptions = {}): ModelContextToolDefinition[] {
+  const str = { type: 'string' },
+    bool = { type: 'boolean' }
+  const reviewTool = (
+    name: string,
+    description: string,
+    properties: Record<string, unknown>,
+    required: string[],
+    fn: ModelContextToolDefinition['execute'],
+  ): ModelContextToolDefinition => ({
+    name,
+    description,
+    inputSchema: { type: 'object', properties, required },
+    annotations: name === 'get_review_state' ? { readOnlyHint: true } : { consequentialHint: true },
+    execute: guard(fn),
+  })
+  return [
+    ...buildTools(options).map((t) =>
+      batchable.has(t.name)
+        ? {
+            ...t,
+            execute: guard(async (args) => {
+              const r = await transaction(
+                t.name.replaceAll('_', ' '),
+                [{ tool: t.name, args }],
+                revision(state().p),
+                false,
+                options,
+              )
+              return ok(r.results[0])
+            }),
+          }
+        : t,
+    ),
+    reviewTool(
+      'get_review_state',
+      'Read revision, timecoded feedback, saved versions, pending proposal and sound names. Pass sinceVersion for a timeline diff.',
+      { sinceVersion: str },
+      [],
+      (input) => {
+        const { p, proposal } = state()
+        return ok({
+          projectId: p.id,
+          changes:
+            input.sinceVersion === undefined
+              ? undefined
+              : compareVersion(p, stringValue(input.sinceVersion, 'sinceVersion')),
+          lastDecision: state().lastDecision ?? null,
+          revision: revision(p),
+          notes: p.notes?.map((n) => ({ ...n, position: notePosition(p, n) })) ?? [],
+          versions: p.versions?.map(({ id, label, created }) => ({ id, label, created })) ?? [],
+          proposal: proposal ? { id: proposal.id, label: proposal.label, stale: proposal.base !== p } : null,
+          sounds: sounds.slice(1).map((a) => a.name.slice(0, -4)),
+        })
+      },
+    ),
+    reviewTool(
+      'review_note',
+      'Post a timecoded agent note or resolve/reopen a note by ID. Requires current revision.',
+      { revision: str, text: str, time: { type: 'number' }, id: str, resolved: bool },
+      ['revision'],
+      (input) => {
+        requireRevision(input.revision)
+        if (input.id !== undefined) {
+          if (typeof input.resolved !== 'boolean') throw Error('Specify resolved')
+          resolveNote(stringValue(input.id, 'id'), input.resolved)
+        } else postNote(stringValue(input.text, 'text'), optionalNumber(input.time, 'time'), 'Agent')
+        ui({ review: 'Notes', mobile: 'inspector' })
+        return ok({ revision: revision(state().p) })
+      },
+    ),
+    reviewTool(
+      'edit_transaction',
+      'Stage a named batch for human review by default. Use propose:false to commit as one undo step. Get revision from get_review_state.',
+      {
+        revision: str,
+        label: str,
+        propose: bool,
+        steps: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { tool: { type: 'string', enum: [...batchable] }, args: { type: 'object' } },
+            required: ['tool', 'args'],
+          },
+        },
+      },
+      ['label', 'revision', 'steps'],
+      async (input) =>
+        ok(
+          await transaction(
+            stringValue(input.label, 'label').slice(0, 120),
+            input.steps as EditStep[],
+            stringValue(input.revision, 'revision'),
+            optionalBoolean(input.propose, 'propose') ?? true,
+            options,
+          ),
+        ),
+    ),
+    reviewTool(
+      'timeline_version',
+      'Save a named checkpoint or restore a version including a transaction rollbackId. Restore saves the current cut first.',
+      { revision: str, label: str, restoreId: str },
+      ['revision'],
+      (input) => {
+        requireRevision(input.revision)
+        const id =
+          input.restoreId !== undefined
+            ? restore(stringValue(input.restoreId, 'restoreId'))
+            : checkpoint(stringValue(input.label, 'label'))
+        return ok({ id, revision: revision(state().p) })
+      },
+    ),
+  ]
+}
+
+function describeStep({ tool, args: a }: EditStep, p: Project) {
+  const clip = p.clips.find((c) => c.id === a.clipId)
+  const name = p.assets.find((x) => x.id === clip?.asset)?.name ?? clip?.text
+  const target = name ? ' · ' + name : ''
+  switch (tool) {
+    case 'add_sound_effect':
+      return String(a.name) + ' at ' + a.start + 's · ' + (a.volume ?? 35) + '% volume'
+    case 'add_zoom_keyframes':
+      return (
+        (a.keyframes as { time: number; duration: number; scale: number }[])
+          .map(
+            (k) =>
+              k.scale + '× zoom at ' + ((clip?.start ?? 0) + k.time).toFixed(2) + 's for ' + k.duration + 's',
+          )
+          .join(', ') + target
+      )
+    case 'add_motion_graphic':
+      return 'Animate ' + (a.text ?? 'image') + ' at ' + a.start + 's for ' + a.duration + 's'
+    case 'apply_transition':
+      return String(a.transition) + ' transition' + target
+    case 'ripple_delete_range':
+      return 'Remove ' + a.startSec + '–' + a.endSec + 's and close gap'
+    case 'split_and_trim_clip':
+      return (
+        (a.splitAt != null ? 'Split at ' + a.splitAt + 's. ' : '') +
+        'Trim ' +
+        (a.trimStart ?? 0) +
+        's from start, ' +
+        (a.trimEnd ?? 0) +
+        's from end' +
+        target
+      )
+    case 'edit_captions':
+      return 'Captions · ' + String(a.action).replaceAll('_', ' ') + target
+    default:
+      return tool.replaceAll('_', ' ') + target
+  }
 }

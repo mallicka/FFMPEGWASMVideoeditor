@@ -68,9 +68,17 @@ Mod means Command on macOS or Ctrl on Windows and Linux.
 - The optional speech worker downloads Xenova/whisper-tiny.en from Hugging Face on first use and uses Transformers.js with a WebGPU or WASM backend. Audio stays in the browser. Model downloads need network access and use browser cache space. Long speech selections require additional memory.
 - Actual import and export support depends on the browser's available decoders and encoders. Conversion requires a decodable input. Chroma key handles a chosen background color. The editor does not include a general-purpose person segmentation model or collaborative cloud editing.
 
+## Connect Agent
+
+Open the project in its original tab or installed Cutroom app. Click **Connect Agent → Copy connection request** and paste into a local agent chat. Paste the agent’s one-time code into the dialog, choose whether to allow individual rendered frames, and click **Connect to this project**. Use the connected indicator to inspect recent activity or disconnect.
+
+A [local companion](agent/README.md) bridges one editor session to an MCP client over loopback. It uses the same editing handlers as WebMCP and works without browser automation or a WebMCP flag. The agent can read the current cut, receive changes, leave notes, and propose draft transactions. Review → Assistant shows the proposal. Only a person in the editor can apply it through this connection. Use **Disconnect** to end a session. The tab reconnects after a refresh or brief interruption. **Remember this device** saves a revocable credential for this project for 30 days. Start the companion again and choose **Reconnect** to skip code entry. Use **Disconnect and forget device** while connected to revoke trust. See the companion guide for offline removal.
+
+**Review → Activity** shows progress, public summaries and decisions for this session. A purple marker identifies the agent’s current position without changing playback. In draft lanes, green means added, amber means changed and red means removed. Click a draft segment to inspect it. **Inspect changes** shows individual fields and before/after values. Notes added while reviewing a draft survive application. Editing the underlying timeline makes the draft stale.
+
 ## WebMCP (Browser AI Agent Tools)
 
-When the browser provides `document.modelContext`, Cutroom registers fifteen semantic tools for browser AI agents. Registration uses the standard `registerTool` API with an `AbortSignal` and cleans up on unmount. When the API is unavailable, Cutroom does nothing.
+When the browser provides `document.modelContext`, Cutroom registers twenty semantic tools for browser AI agents. Registration uses the standard `registerTool` API with an `AbortSignal` and cleans up on unmount. When the API is unavailable, Cutroom does nothing.
 
 | Tool | Annotations | Purpose |
 | --- | --- | --- |
@@ -89,6 +97,27 @@ When the browser provides `document.modelContext`, Cutroom registers fifteen sem
 | `add_motion_graphic` | `consequentialHint` | Animate text or an image asset on a new layer using pop, rise or fade. |
 | `enhance_audio` | `consequentialHint` | Set gain from the isolated stereo sample peak (default −2 dB, max 200% gain) and optional fadeIn/fadeOut in seconds. Existing volume automation is protected. |
 | `export_project` | `consequentialHint` | Download an editable .cutroom project with original media. |
+| `get_review_state` | `readOnlyHint` | Read review notes, revision, versions, pending proposal, last decision and sound names. Optional sinceVersion returns changed clip and track fields. |
+| `review_note` | `consequentialHint` | Add a timestamped note or mark one resolved or reopened. |
+| `edit_transaction` | `consequentialHint` | Validate up to 40 timeline operations on a draft and propose or commit them together. |
+| `timeline_version` | `consequentialHint` | Save a named checkpoint or restore a cut using restoreId. |
+| `add_sound_effect` | `consequentialHint` | Place a built-in effect by name and timeline second. Volume defaults to 35%. |
+
+### Human and agent review
+
+Use one visible editor tab for both participants. The installed PWA is optional. An external agent needs access to the actual running tab. A separate browser profile has its own local projects. Avoid simultaneous edits from multiple windows. To switch browsers, download a .cutroom file from Review → History and import it in the other browser.
+
+1. Select a media clip and pin a note in Review → Notes. The source timestamp follows trims, splits and ripple edits. Removed footage can leave detached notes. Repeated uses of the same source can be ambiguous. Without selected media a note stays at its timeline time. Use Ask AI to prefill a local request or Copy brief to share open feedback manually.
+2. The agent reads get_review_state and get_timeline_state in the same tab. Use timeline_version with the current revision and a label to checkpoint before a manual pass. Re-read the revision after changes. Pass sinceVersion to compare against that checkpoint.
+3. Submit edit_transaction with the revision, label and ordered steps. Example steps are `[{"tool":"add_sound_effect","args":{"name":"Click","start":1}},{"tool":"add_motion_graphic","args":{"text":"Welcome","start":1,"duration":2}}]`. Default proposals show a scrub preview in Review → Assistant. Apply once or discard. Draft preview is visual only. Stale proposals cannot be accepted. A single undo reverses the accepted batch.
+4. Poll get_review_state during an active review for lastDecision and notes. No external agent is automatically awakened. Pending proposals, the last decision and local chat are session-only. Notes and the latest 20 timeline checkpoints persist with the project. Restoring a checkpoint replaces the timeline and saves the current cut first. Removed originals must be recovered before restoring dependent checkpoints. Archives skip versions with missing media.
+5. For explicitly delegated direct edits, propose:false commits immediately and returns a rollbackId. Individual timeline tools commit directly and create a checkpoint. File imports, downloads, seeking and discussion stay outside the transaction boundary.
+
+### Local assistant
+
+Open Review → Assistant. Quick edits use the same handlers as WebMCP and require no chat model. Speech recognition has its own Whisper download. Try “zoom in 2x for 3 seconds and add a click”, “add pop captions”, “remove pauses” or “normalize audio” before downloading a model. Load local AI defaults to Qwen3 0.6B int8 (about 618 MB) in a single-thread CPU worker. The optional 1.7B WebGPU model (about 1.43 GB) needs shader-f16. If GPU startup fails the editor releases that worker and retries with the CPU model. If memory still runs out, free up memory and retry or keep using the built-in commands. Allow additional working memory. Prompts and inference stay in the browser. The assistant receives selection metadata, playhead, available sound names and recent chat. It cannot see the video or listen to it. Only allowlisted actions reach the draft. Review results before applying, especially on the smaller model. Unload releases the worker.
+
+**Continuous collaboration** opts the open project into local replies. Pin a new note under Notes. The local assistant uses the note’s clip and time, stages a draft for recognized commands and uses the loaded model for free-form requests. Questions and requests for clarification appear as agent notes. A second note waits for the first decision. Existing notes, resolved notes and agent replies do not start another turn. Switching projects or reloading turns the listener off. Keep an external agent service active if you want it to react to companion events instead. Avoid running two automatic responders at once.
 
 ### Native workflow
 
@@ -108,7 +137,7 @@ const project = await run('get_timeline_state')
 console.table(project.clips)
 ```
 
-Both export tools trigger a download. The latest file is also available from `a#cutroom-last-export` for ten minutes or until replaced. Keep archives private because they include every asset, even unused footage. Open a trusted .cutroom file alone with Import to restore a new project with fresh media IDs. Version 1 stores a four-byte big-endian manifest length, a UTF-8 JSON manifest (64 MiB maximum) and the concatenated original files. Proxies are regenerated locally.
+Both export tools trigger a download. The latest file is also available from `a#cutroom-last-export` for ten minutes or until replaced. Keep archives private because they include every asset, even unused footage. Open a trusted .cutroom file alone with Import to restore a new project with fresh media IDs. New archives use version 2 so older editors cannot silently lose links to saved checkpoints and frame notes. This editor still imports version 1. Both formats use a four-byte big-endian manifest length, a UTF-8 JSON manifest (64 MiB maximum) and the concatenated original files. Proxies are regenerated locally.
 
 To test in Chrome 152 or later, enable `chrome://flags/#enable-webmcp-testing`, restart the browser, open Cutroom, then inspect the page with DevTools and open **Application → WebMCP**.
 

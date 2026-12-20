@@ -20,8 +20,12 @@ import { demo } from './demo'
 import { remove } from './engine/files'
 export const panels = ['Media', 'Audio', 'Text', 'Captions', 'Transitions', 'Filters', 'Effects'] as const
 export type Panel = (typeof panels)[number]
-export type Modal = 'projects' | 'export' | 'shortcuts' | 'record' | 'convert' | null
+export type Modal = 'agent' | 'projects' | 'export' | 'shortcuts' | 'record' | 'convert' | null
 type State = {
+  review?: 'Activity' | 'Notes' | 'Assistant' | 'History'
+  lastDecision?: { id: string; accepted: boolean; rollbackId?: string }
+  draftCursor?: { id: string; time: number }
+  proposal?: { id: string; label: string; base: Project; draft: Project; steps: string[] }
   p: Project
   selected?: string
   history: Project[]
@@ -176,6 +180,9 @@ function open(p: Project, fresh = false, at?: number) {
   ui({
     p,
     ready: true,
+    review: undefined,
+    proposal: undefined,
+    lastDecision: undefined,
     modal: null,
     history: [],
     future: [],
@@ -254,7 +261,10 @@ export function undo(redo = false) {
   if (!next) return
   group = ''
   ui({
-    p: next,
+    p:
+      next.notes === p.notes && next.versions === p.versions
+        ? next
+        : { ...next, notes: p.notes, versions: p.versions },
     history: redo ? [...history, p] : history.slice(0, -1),
     future: redo ? future.slice(0, -1) : [...future, p],
     rate: 0,

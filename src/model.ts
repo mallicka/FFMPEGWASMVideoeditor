@@ -107,7 +107,29 @@ export type Clip = Record<Property, number> & {
   edited?: boolean
   zoomKeys?: ZoomKey[]
 }
+export type ReviewNote = {
+  id: string
+  text: string
+  time: number
+  asset?: string
+  source?: number
+  clipId?: string
+  author: 'You' | 'Agent'
+  resolved: boolean
+  created: number
+}
+export type Snapshot = {
+  clips: Clip[]
+  tracks: Track[]
+  markers: number[]
+  ratio: Ratio
+  fps: number
+  bg: string
+}
+export type Version = { id: string; label: string; created: number; timeline: Snapshot }
 export type Project = {
+  notes?: ReviewNote[]
+  versions?: Version[]
   removed?: string[]
   id: string
   name: string
@@ -437,13 +459,7 @@ export function firstFree(p: Project, track: string, start: number, duration: nu
   }
   return start
 }
-export function findPauses(
-  rms: number[],
-  step: number,
-  threshold: number,
-  minimum: number,
-  padding = 0.1,
-) {
+export function findPauses(rms: number[], step: number, threshold: number, minimum: number, padding = 0.1) {
   const ranges: number[][] = []
   let first = -1
   for (let i = 0; i <= rms.length; i++) {
@@ -695,8 +711,7 @@ export function projectCaptions(
   if (options?.adoptLegacy && finalResolved.length) {
     const ranges = finalResolved.map((r) => [r.start, r.start + r.duration] as const)
     finalClips = clips.filter((c) => {
-      if (!(c.caption && c.wordStyle && !c.autoCaption && !c.edited && !locked.has(c.track)))
-        return true
+      if (!(c.caption && c.wordStyle && !c.autoCaption && !c.edited && !locked.has(c.track))) return true
       return !ranges.some(([s, e]) => c.start < e && end(c) > s)
     })
   }

@@ -355,41 +355,65 @@ function Titles() {
   )
 }
 function Audio() {
+  const [query, search] = useState('')
   const [id, set] = useState('')
   const player = useRef<HTMLAudioElement | null>(null)
   useEffect(() => () => player.current?.pause(), [])
   return (
     <>
-      {sounds.map((a, i) => (
-        <div key={a.id}>
-          {i < 2 && <h4>{i ? 'Sound effects' : 'Music'}</h4>}
-          <div className="sound row">
-            <Button
-              label={'Preview ' + a.name}
-              onClick={() => {
-                player.current?.pause()
-                if (a.id === id) {
-                  set('')
-                  return
-                }
-                const s = (player.current = new window.Audio(a.url))
-                s.onended = () => set('')
-                void s.play()
-                set(a.id)
-              }}
-            >
-              {id === a.id ? <Pause /> : <Play />}
-            </Button>
-            <div className="grow">
-              {a.name.split('.')[0]}
-              <small>{a.duration}s</small>
+      <input
+        className="sound-search"
+        aria-label="Search sounds"
+        placeholder="Search music and effects"
+        value={query}
+        onChange={(e) => search(e.target.value)}
+      />
+      {!sounds.some((a) => a.name.toLowerCase().includes(query.toLowerCase())) && <p>No matching sounds</p>}
+      {sounds.map(
+        (a, i) =>
+          a.name.toLowerCase().includes(query.toLowerCase()) && (
+            <div key={a.id}>
+              {!query && [0, 1, 9, 14, 19].includes(i) && (
+                <h4>
+                  {
+                    {
+                      0: 'Music',
+                      1: 'Essentials',
+                      9: 'Tactile',
+                      14: 'Notifications',
+                      19: 'Transitions & hits',
+                    }[i]
+                  }
+                </h4>
+              )}
+              <div className="sound row">
+                <Button
+                  label={'Preview ' + a.name}
+                  onClick={() => {
+                    player.current?.pause()
+                    if (a.id === id) {
+                      set('')
+                      return
+                    }
+                    const s = (player.current = new window.Audio(a.url))
+                    s.onended = () => set('')
+                    void s.play()
+                    set(a.id)
+                  }}
+                >
+                  {id === a.id ? <Pause /> : <Play />}
+                </Button>
+                <div className="grow">
+                  {a.name.split('.')[0]}
+                  <small>{a.duration}s</small>
+                </div>
+                <Button label={'Add ' + a.name} onClick={() => insert(a)}>
+                  <Plus />
+                </Button>
+              </div>
             </div>
-            <Button label={'Add ' + a.name} onClick={() => insert(a)}>
-              <Plus />
-            </Button>
-          </div>
-        </div>
-      ))}
+          ),
+      )}
     </>
   )
 }
