@@ -30,6 +30,7 @@ import { Inspector } from './components/Inspector'
 import { Timeline } from './components/Timeline'
 import { Dialogs } from './components/Dialogs'
 import { InstallButton } from './components/InstallButton'
+import { useCutroomWebMCP } from './webmcp'
 import '@fontsource-variable/inter/index.css'
 import '@fontsource/yesteryear/latin-400.css'
 import '@fontsource/anton/latin-400.css'
@@ -39,6 +40,7 @@ export default function App() {
   const [size, height] = useState(0),
     [over, dragging] = useState(false)
   const depth = useRef(0)
+  useCutroomWebMCP()
   const edits = p.clips.flatMap((c) => [c.start, end(c)]).sort((a, b) => a - b)
   const shuttle = (dir: number) =>
     play(dir * Math.min(4, state().rate * dir > 0 ? Math.abs(state().rate) * 2 : 1))

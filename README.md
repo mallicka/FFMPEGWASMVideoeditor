@@ -68,6 +68,23 @@ Mod means Command on macOS or Ctrl on Windows and Linux.
 - The optional speech worker downloads Xenova/whisper-tiny.en from Hugging Face on first use and uses Transformers.js with a WebGPU or WASM backend. Audio stays in the browser. Model downloads need network access and use browser cache space. Long speech selections require additional memory.
 - Actual import and export support depends on the browser's available decoders and encoders. Conversion requires a decodable input. Chroma key handles a chosen background color. The editor does not include a general-purpose person segmentation model or collaborative cloud editing.
 
+## WebMCP (Browser AI Agent Tools)
+
+When the browser provides `document.modelContext`, Cutroom registers eight semantic tools for browser AI agents. Registration uses the standard `registerTool` API with an `AbortSignal` and cleans up on unmount. When the API is unavailable, Cutroom does nothing.
+
+| Tool | Annotations | Purpose |
+| --- | --- | --- |
+| `get_timeline_state` | `readOnlyHint` | Read project settings, tracks, assets, clips, and optional captions and transcripts. |
+| `split_and_trim_clip` | | Split a clip and/or trim its start or end, with optional ripple. |
+| `ripple_delete_range` | | Delete a timeline range and close the gap on unlocked tracks. |
+| `remove_pauses` | | Detect silent pauses in a clip with audio and remove them. |
+| `edit_captions` | | Update caption text, delete transcript words, or style all unlocked captions. |
+| `add_overlay_or_broll` | | Add a text overlay or asset clip with an optional motion preset. |
+| `seek_and_preview` | `readOnlyHint` | Move the playhead to a clamped timeline position. |
+| `export_video` | `consequentialHint` | Export the project to MP4, WebM or WAV and download the file. |
+
+To test in Chrome 152 or later, enable `chrome://flags/#enable-webmcp-testing`, restart the browser, open Cutroom, then inspect the page with DevTools and open **Application → WebMCP**.
+
 ## Checks
 
 ```sh
