@@ -70,7 +70,7 @@ Mod means Command on macOS or Ctrl on Windows and Linux.
 
 ## WebMCP (Browser AI Agent Tools)
 
-When the browser provides `document.modelContext`, Cutroom registers eight semantic tools for browser AI agents. Registration uses the standard `registerTool` API with an `AbortSignal` and cleans up on unmount. When the API is unavailable, Cutroom does nothing.
+When the browser provides `document.modelContext`, Cutroom registers fifteen semantic tools for browser AI agents. Registration uses the standard `registerTool` API with an `AbortSignal` and cleans up on unmount. When the API is unavailable, Cutroom does nothing.
 
 | Tool | Annotations | Purpose |
 | --- | --- | --- |
@@ -82,6 +82,33 @@ When the browser provides `document.modelContext`, Cutroom registers eight seman
 | `add_overlay_or_broll` | | Add a text overlay or asset clip with an optional motion preset. |
 | `seek_and_preview` | `readOnlyHint` | Move the playhead to a clamped timeline position. |
 | `export_video` | `consequentialHint` | Export the project to MP4, WebM or WAV and download the file. |
+| `import_media` | `consequentialHint` | Import files staged on `#cutroom-webmcp-files`. Set `append: false` for gallery only. |
+| `generate_captions` | `consequentialHint` | Transcribe a clip locally with English Whisper or pass ordered `words` with text, start and end in clip-local seconds. |
+| `add_zoom_keyframes` | `consequentialHint` | Append or replace zooms with local time, duration, 1–8× scale and normalized x/y coordinates. |
+| `apply_transition` | `consequentialHint` | Set an incoming transition, such as Wipe, and duration in seconds. |
+| `add_motion_graphic` | `consequentialHint` | Animate text or an image asset on a new layer using pop, rise or fade. |
+| `enhance_audio` | `consequentialHint` | Set gain from the isolated stereo sample peak (default −2 dB, max 200% gain) and optional fadeIn/fadeOut in seconds. Existing volume automation is protected. |
+| `export_project` | `consequentialHint` | Download an editable .cutroom project with original media. |
+
+### Native workflow
+
+Start a blank project. Use the browser's file picker or browser automation to set files on the hidden staging input. A page cannot read arbitrary host paths. Call `import_media`, inspect `get_timeline_state`, and refresh clip IDs after cuts. Clip-local times start at zero after trimming. Overlay start times use the project timeline. Whisper downloads model weights on first use. For other languages, provide your own timed words.
+
+```js
+const m = document.modelContext
+const tools = await m.getTools()
+const run = async (name, args = {}) => {
+  const raw = await m.executeTool(tools.find(t => t.name === name), args)
+  const result = typeof raw === 'string' ? JSON.parse(raw) : raw
+  const data = JSON.parse(result.content[0].text)
+  if (result.isError || data.error) throw Error(data.error)
+  return data
+}
+const project = await run('get_timeline_state')
+console.table(project.clips)
+```
+
+Both export tools trigger a download. The latest file is also available from `a#cutroom-last-export` for ten minutes or until replaced. Keep archives private because they include every asset, even unused footage. Open a trusted .cutroom file alone with Import to restore a new project with fresh media IDs. Version 1 stores a four-byte big-endian manifest length, a UTF-8 JSON manifest (64 MiB maximum) and the concatenated original files. Proxies are regenerated locally.
 
 To test in Chrome 152 or later, enable `chrome://flags/#enable-webmcp-testing`, restart the browser, open Cutroom, then inspect the page with DevTools and open **Application → WebMCP**.
 

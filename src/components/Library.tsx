@@ -181,7 +181,7 @@ function Media() {
       <input
         hidden
         type="file"
-        accept="video/*,image/*,audio/*,.mkv,.mov,.m4v,.flac,.m4a"
+        accept="video/*,image/*,audio/*,.mkv,.mov,.m4v,.flac,.m4a,.cutroom"
         multiple
         ref={files}
         onChange={(e) => {

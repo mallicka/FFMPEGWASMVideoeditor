@@ -1,5 +1,7 @@
 import { useEffect } from 'react'
 import {
+  transitions,
+  type Word,
   applyCaptionStyleToAll,
   clip,
   dimensions,
@@ -14,16 +16,7 @@ import {
   type Settings,
   type Transition,
 } from './model'
-import {
-  clock,
-  edit,
-  newTrack,
-  seek,
-  select,
-  state,
-  trackOf,
-  ui,
-} from './store'
+import { clock, edit, newTrack, seek, select, state, trackOf, ui } from './store'
 
 export type ModelContextAnnotations = {
   readOnlyHint?: boolean
@@ -40,9 +33,7 @@ export type ModelContextToolDefinition = {
   description: string
   inputSchema: Record<string, unknown>
   annotations?: ModelContextAnnotations
-  execute: (
-    input: Record<string, unknown>,
-  ) => Promise<ModelContextToolResult> | ModelContextToolResult
+  execute: (input: Record<string, unknown>) => Promise<ModelContextToolResult> | ModelContextToolResult
 }
 
 export type ModelContext = {
@@ -62,10 +53,7 @@ export type CutroomWebMCPOptions = {
     clip: Clip,
     opts: { thresholdDb: number; minPauseSec: number },
   ) => Promise<[number, number][]>
-  runExport?: (
-    project: Project,
-    settings: Settings,
-  ) => Promise<{ filename: string; bytes?: number }>
+  runExport?: (project: Project, settings: Settings) => Promise<{ filename: string; bytes?: number }>
 }
 
 const ok = (value: unknown): ModelContextToolResult => ({
@@ -100,8 +88,7 @@ function stringValue(value: unknown, name: string): string {
 }
 
 function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value))
-    throw new Error(name + ' must be a finite number')
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(name + ' must be a finite number')
   return value
 }
 
@@ -194,12 +181,7 @@ async function defaultExport(
         if (data.file) {
           const mime = settings.format === 'wav' ? 'audio/wav' : 'video/' + settings.format
           if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
-            const url = URL.createObjectURL(new Blob([data.file], { type: mime }))
-            const anchor = document.createElement('a')
-            anchor.href = url
-            anchor.download = filename
-            anchor.click()
-            setTimeout(() => URL.revokeObjectURL(url), 15000)
+            downloadExport(new Blob([data.file], { type: mime }), filename)
           }
           resolve({ filename, bytes: data.file.size })
           return
@@ -220,6 +202,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
   const runExport = options.runExport ?? defaultExport
 
   return [
+    ...productionTools(),
     {
       name: 'get_timeline_state',
       description:
@@ -275,6 +258,9 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
               speed: c.speed,
               caption: !!c.caption,
               text: c.text == null ? null : c.text.slice(0, 60),
+              transition: c.transition,
+              transitionTime: c.transitionTime,
+              volume: c.volume,
               zoomKeysCount: c.zoomKeys?.length ?? 0,
               fadeIn: c.fadeIn,
               fadeOut: c.fadeOut,
@@ -341,10 +327,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
         if (trimEnd < 0) throw new Error('trimEnd must be >= 0')
         if (!(trimStart + trimEnd < c.duration - 1 / p.fps))
           throw new Error('trimStart + trimEnd must be less than the clip duration minus one frame')
-        if (
-          splitAt !== undefined &&
-          !(splitAt > c.start && splitAt < end(c))
-        )
+        if (splitAt !== undefined && !(splitAt > c.start && splitAt < end(c)))
           throw new Error('splitAt must be strictly inside the clip range')
 
         let next = p
@@ -390,8 +373,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
     },
     {
       name: 'ripple_delete_range',
-      description:
-        'Delete a timeline range and pull later clips on unlocked tracks left to close the gap.',
+      description: 'Delete a timeline range and pull later clips on unlocked tracks left to close the gap.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -424,8 +406,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
     },
     {
       name: 'remove_pauses',
-      description:
-        'Detect silent pauses in a clip with audio and remove them with ripple cuts.',
+      description: 'Detect silent pauses in a clip with audio and remove them with ripple cuts.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -462,10 +443,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
         const raw = await runPauseDetector(c, { thresholdDb, minPauseSec })
         const pad = Math.max(0, paddingMs) / 1000
         const ranges = raw
-          .map(
-            ([s, e]) =>
-              [Math.max(0, s + pad), Math.min(e - pad, c.duration)] as [number, number],
-          )
+          .map(([s, e]) => [Math.max(0, s + pad), Math.min(e - pad, c.duration)] as [number, number])
           .filter(([s, e]) => Number.isFinite(s) && Number.isFinite(e) && s < e)
         if (!ranges.length)
           return ok({
@@ -483,10 +461,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
         const affected =
           !!c.words?.length ||
           p.clips.some(
-            (x) =>
-              x.words?.length &&
-              !x.caption &&
-              cuts.some(([from, to]) => x.start < to && end(x) > from),
+            (x) => x.words?.length && !x.caption && cuts.some(([from, to]) => x.start < to && end(x) > from),
           )
         if (affected) {
           const projected = projectCaptions(next)
@@ -552,9 +527,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
             throw new Error('Clip is not a caption or text clip')
           edit({
             clips: p.clips.map((x) =>
-              x.id === c.id
-                ? { ...x, text, edited: true, words: undefined, wordStyle: false }
-                : x,
+              x.id === c.id ? { ...x, text, edited: true, words: undefined, wordStyle: false } : x,
             ),
           })
           return ok({
@@ -571,8 +544,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
           const c = p.clips.find((x) => x.id === clipId)
           if (!c) throw new Error('Clip not found: ' + clipId)
           if (lockedTrack(p, c)) throw new Error('Track is locked')
-          if (c.caption || !c.words?.length)
-            throw new Error('Clip is not a transcribed clip with words')
+          if (c.caption || !c.words?.length) throw new Error('Clip is not a transcribed clip with words')
           if (!Array.isArray(input.wordIndices) || !input.wordIndices.length)
             throw new Error('wordIndices must be a non-empty array')
           const indices = [
@@ -704,15 +676,15 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
             ? 'audio'
             : 'video'
           : 'text'
-        const preset = input.motionPreset === undefined ? 'none' : stringValue(input.motionPreset, 'motionPreset')
+        const preset =
+          input.motionPreset === undefined ? 'none' : stringValue(input.motionPreset, 'motionPreset')
         const transitionsMap: Record<string, Transition> = {
           none: 'None',
           fade: 'Dissolve',
           'slide-up': 'Slide up',
           zoom: 'Zoom',
         }
-        if (!(preset in transitionsMap))
-          throw new Error('motionPreset must be none, fade, slide-up or zoom')
+        if (!(preset in transitionsMap)) throw new Error('motionPreset must be none, fade, slide-up or zoom')
         let tracks = p.tracks
         let track = tracks.find((t) => t.id === input.trackId)
         if (input.trackId !== undefined) {
@@ -815,8 +787,7 @@ function buildTools(options: CutroomWebMCPOptions): ModelContextToolDefinition[]
 
 export function registerCutroomWebMCP(options?: CutroomWebMCPOptions): AbortController | null {
   const modelContext =
-    options?.modelContext ??
-    (typeof document !== 'undefined' ? document.modelContext : undefined)
+    options?.modelContext ?? (typeof document !== 'undefined' ? document.modelContext : undefined)
   if (!modelContext?.registerTool) return null
   const controller = new AbortController()
   const external = options?.signal
@@ -839,6 +810,317 @@ export function registerCutroomWebMCP(options?: CutroomWebMCPOptions): AbortCont
 export function useCutroomWebMCP() {
   useEffect(() => {
     const controller = registerCutroomWebMCP()
-    return () => controller?.abort()
+    if (!controller) return
+    const stage = document.createElement('input')
+    stage.type = 'file'
+    stage.multiple = true
+    stage.hidden = true
+    stage.id = 'cutroom-webmcp-files'
+    document.body.append(stage)
+    return () => {
+      stage.remove()
+      controller.abort()
+    }
   }, [])
+}
+
+function bounded(v: unknown, name: string, min: number, max: number) {
+  const n = finiteNumber(v, name)
+  if (n < min || n > max) throw Error(name + ' outside ' + min + '..' + max)
+  return n
+}
+
+function productionTools(): ModelContextToolDefinition[] {
+  const str = { type: 'string' },
+    num = { type: 'number' },
+    clipId = str
+  const xy = { x: num, y: num }
+  const word = { text: str, start: num, end: num }
+  const zoom = { time: num, duration: num, scale: num, ...xy }
+  const list = (properties: Record<string, unknown>) => ({
+    type: 'array',
+    items: { type: 'object', properties, required: Object.keys(properties) },
+  })
+  const tool = (
+    name: string,
+    description: string,
+    properties: Record<string, unknown>,
+    required: string[],
+    handler: ModelContextToolDefinition['execute'],
+  ): ModelContextToolDefinition => ({
+    name,
+    description,
+    inputSchema: { type: 'object', properties, required },
+    execute: guard(handler),
+    annotations: { consequentialHint: true },
+  })
+  function target(input: Record<string, unknown>) {
+    const p = state().p,
+      c = p.clips.find((c) => c.id === input.clipId)
+    if (!c || lockedTrack(p, c)) throw Error('Clip missing or locked')
+    function update(patch: Partial<Clip>) {
+      if (state().p !== p) throw Error('Timeline changed during analysis')
+      edit({ clips: p.clips.map((x) => (x === c ? { ...x, ...patch } : x)) })
+      return ok({ clipId: c!.id, ...patch })
+    }
+    return { p, c, update }
+  }
+  return [
+    tool(
+      'import_media',
+      'Stage local files on input#cutroom-webmcp-files first. Append media by default or open one .cutroom archive as a new project.',
+      { append: { type: 'boolean' } },
+      [],
+      async (input) => {
+        const el = document.querySelector<HTMLInputElement>('#cutroom-webmcp-files')
+        if (!el?.files?.length) throw Error('No staged files')
+        const append = optionalBoolean(input.append, 'append') ?? true
+        const files = Array.from(el.files)
+        el.value = ''
+        const { importFiles } = await import('./engine/import')
+        const assets = await importFiles(files, undefined, append, undefined, !append)
+        if (!assets) throw Error('Import failed')
+        if (!files[0].name.endsWith('.cutroom') && assets.length !== files.length)
+          throw Error(
+            'Imported ' + assets.length + ' of ' + files.length + ' files. Check timeline before retrying.',
+          )
+        return ok({
+          projectId: state().p.id,
+          assets: assets?.map(({ id, name }) => ({ id, name })),
+          requested: files.length,
+        })
+      },
+    ),
+    tool(
+      'generate_captions',
+      'Generate editable captions via on-device English Whisper or supply ordered clip-local words in seconds. Replaces this clip transcript.',
+      { clipId, words: list(word) },
+      ['clipId'],
+      async (input) => {
+        const { p, c } = target(input)
+        if (
+          c.caption ||
+          !assetFor(p, c)?.audio ||
+          p.tracks.some((t) => t.name === 'Auto captions' && t.locked)
+        )
+          throw Error('Need audio and an unlocked caption track')
+        const raw = input.words === undefined ? await transcribe(p, c) : input.words
+        if (!Array.isArray(raw) || !raw.length) throw Error('No words')
+        let previous = 0
+        const words: Word[] = raw.map((w) => {
+          const start = bounded(w.start, 'start', previous, c.duration),
+            end = bounded(w.end, 'end', start, c.duration + 0.001)
+          if (end <= start) throw Error('Empty word span')
+          previous = start
+          return { text: stringValue(w.text, 'text').trim(), start, end: Math.min(end, c.duration) }
+        })
+        if (state().p !== p) throw Error('Timeline changed during transcription')
+        const next = projectCaptions({ ...p, clips: p.clips.map((x) => (x === c ? { ...c, words } : x)) })
+        edit(next)
+        return ok({ words: words.length, captions: next.clips.filter((x) => x.caption).length })
+      },
+    ),
+    tool(
+      'add_zoom_keyframes',
+      'Add clip-local zooms in seconds with scale 1–8 and normalized x/y 0–1. Set replace to replace all keys.',
+      { clipId, keyframes: list(zoom), replace: { type: 'boolean' } },
+      ['clipId', 'keyframes'],
+      (input) => {
+        const { p, c, update } = target(input)
+        if (!Array.isArray(input.keyframes) || p.tracks.find((t) => t.id === c.track)?.type !== 'video')
+          throw Error('Need visual media and keyframes')
+        const keys = input.keyframes.map((k) => {
+          const time = bounded(k.time, 'time', 0, c.duration)
+          return {
+            id: uid(),
+            time,
+            duration: bounded(k.duration, 'duration', 0.001, c.duration - time + 1e-8),
+            scale: bounded(k.scale, 'scale', 1, 8),
+            x: bounded(k.x, 'x', 0, 1),
+            y: bounded(k.y, 'y', 0, 1),
+          }
+        })
+        return update({
+          zoomKeys: [...(optionalBoolean(input.replace, 'replace') ? [] : (c.zoomKeys ?? [])), ...keys].sort(
+            (a, b) => a.time - b.time,
+          ),
+        })
+      },
+    ),
+    tool(
+      'apply_transition',
+      'Set the incoming visual transition and duration in seconds.',
+      { clipId, transition: { ...str, enum: transitions }, duration: num },
+      ['clipId', 'transition'],
+      (input) => {
+        const { c, p, update } = target(input)
+        const transition = input.transition as Transition
+        if (!transitions.includes(transition) || p.tracks.find((t) => t.id === c.track)?.type === 'audio')
+          throw Error('Invalid visual transition')
+        return update({
+          transition,
+          transitionTime: bounded(
+            input.duration ?? Math.min(0.35, c.duration),
+            'duration',
+            0.001,
+            c.duration,
+          ),
+        })
+      },
+    ),
+    tool(
+      'add_motion_graphic',
+      'Animate text or an imported image on a new layer. x/y are center offsets in 1080 design units, scale is percent.',
+      {
+        text: str,
+        assetId: str,
+        start: num,
+        duration: num,
+        ...xy,
+        scale: num,
+        color: str,
+        size: num,
+        motion: { ...str, enum: ['pop', 'rise', 'fade'] },
+      },
+      ['start', 'duration'],
+      (input) => {
+        const p = state().p
+        const asset =
+          input.assetId === undefined
+            ? undefined
+            : p.assets.find((a) => a.id === input.assetId && a.type === 'image')
+        if (input.assetId !== undefined && (!asset || input.text !== undefined))
+          throw Error('Provide text or an image asset')
+        const text = asset ? undefined : stringValue(input.text, 'text')
+        const { tracks, track } = newTrack(asset ? 'video' : 'text')
+        const start = bounded(input.start, 'start', 0, 86400),
+          duration = bounded(input.duration, 'duration', 0.1, 86400),
+          y = bounded(input.y ?? 0, 'y', -2000, 2000),
+          scale = bounded(input.scale ?? 100, 'scale', 1, 500)
+        const time = Math.min(0.32, duration / 3),
+          motion = input.motion ?? 'pop'
+        if (!['pop', 'rise', 'fade'].includes(String(motion))) throw Error('Invalid motion')
+        const color = stringValue(input.color ?? '#ffffff', 'color')
+        if (!/^#[0-9a-f]{6}$/i.test(color)) throw Error('Use #rrggbb')
+        const graphic = clip(track.id, start, duration, {
+          asset: asset?.id,
+          text,
+          color,
+          size: bounded(input.size ?? 64, 'size', 8, 400),
+          fit: 'contain',
+          x: bounded(input.x ?? 0, 'x', -2000, 2000),
+          y,
+          scale,
+          ease: true,
+          keys: {
+            opacity: [
+              { time: 0, value: 0 },
+              { time, value: 100 },
+              { time: duration - time, value: 100 },
+              { time: duration, value: 0 },
+            ],
+            ...(motion === 'rise'
+              ? {
+                  y: [
+                    { time: 0, value: y + 90 },
+                    { time, value: y },
+                  ],
+                }
+              : motion === 'pop'
+                ? {
+                    scale: [
+                      { time: 0, value: scale * 0.7 },
+                      { time, value: scale },
+                    ],
+                  }
+                : {}),
+          },
+        })
+        edit({ tracks, clips: [...p.clips, graphic] })
+        return ok({ clipId: graphic.id, trackId: track.id })
+      },
+    ),
+    tool(
+      'enhance_audio',
+      'Measure stereo sample peak and normalize clip volume to targetPeakDb (-24 to 0, default -2), capped at 200%. Optional edge fades in seconds.',
+      { clipId, targetPeakDb: num, fadeIn: num, fadeOut: num },
+      ['clipId'],
+      async (input) => {
+        const { p, c, update } = target(input)
+        if (!assetFor(p, c)?.audio || c.keys.volume?.length)
+          throw Error('Need audio without volume automation')
+        const db = bounded(input.targetPeakDb ?? -2, 'targetPeakDb', -24, 0)
+        const { mix, rate } = await import('./engine/audio')
+        const source = isolated(p, c)
+        let peak = 0
+        for (let i = 0; i < c.duration; i++) {
+          const samples = await mix(source, c.start + i, rate)
+          for (const v of samples) peak = Math.max(peak, Math.abs(v))
+        }
+        if (!peak) throw Error('Silent clip')
+        return update({
+          volume: Math.min(200, (100 * 10 ** (db / 20)) / peak),
+          fadeIn: bounded(input.fadeIn ?? c.fadeIn, 'fadeIn', 0, c.duration),
+          fadeOut: bounded(input.fadeOut ?? c.fadeOut, 'fadeOut', 0, c.duration),
+        })
+      },
+    ),
+    tool(
+      'export_project',
+      'Download a portable editable .cutroom file including all original media. Reopen via Import.',
+      {},
+      [],
+      async () => {
+        const p = state().p
+        const { packProject } = await import('./engine/archive')
+        const file = await packProject(p)
+        const filename = p.name.replace(/[^a-z0-9_-]/gi, '_') + '.cutroom'
+        downloadExport(file, filename)
+        return ok({ filename, bytes: file.size })
+      },
+    ),
+  ]
+}
+function isolated(p: Project, c: Clip): Project {
+  return {
+    ...p,
+    tracks: p.tracks.map((t) => ({ ...t, muted: false, solo: false, gain: 100, autoDuck: false })),
+    clips: [{ ...c, muted: false, volume: 100, fadeIn: 0, fadeOut: 0, keys: {} }],
+  }
+}
+function transcribe(p: Project, c: Clip) {
+  return new Promise<Word[]>((resolve, reject) => {
+    const worker = new Worker(new URL('./workers/speech.worker.ts', import.meta.url), { type: 'module' })
+    worker.onmessage = ({ data }) => {
+      if (data.message) return
+      worker.terminate()
+      if (data.error) reject(Error(data.error))
+      else resolve(data.words)
+    }
+    worker.onerror = (e) => {
+      worker.terminate()
+      reject(Error(e.message))
+    }
+    worker.postMessage({ p: isolated(p, c), mode: 'transcribe' })
+  })
+}
+
+// Keep the most recent export available for browsers that suppress automatic downloads.
+function downloadExport(blob: Blob, filename: string) {
+  const old = document.getElementById('cutroom-last-export') as HTMLAnchorElement | null
+  if (old) {
+    URL.revokeObjectURL(old.href)
+    old.remove()
+  }
+  const anchor = document.createElement('a')
+  anchor.id = 'cutroom-last-export'
+  anchor.hidden = true
+  anchor.href = URL.createObjectURL(blob)
+  anchor.download = filename
+  document.body.append(anchor)
+  anchor.click()
+  setTimeout(() => {
+    URL.revokeObjectURL(anchor.href)
+    anchor.remove()
+  }, 600000)
 }

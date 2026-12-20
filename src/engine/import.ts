@@ -1,4 +1,4 @@
-import { edit, insert, newTrack, notify, selected, state, ui } from '../store'
+import { switchProject, edit, insert, newTrack, notify, selected, state, ui } from '../store'
 import { dimensions, uid, type Asset } from '../model'
 import { handle } from './files'
 let jobs = 0
@@ -32,9 +32,30 @@ export function proxies() {
   }
   worker.postMessage({ id: a.id, asset: a })
 }
-export async function importFiles(files: File[], stored?: string, append = false, overlay?: number) {
+export async function importFiles(
+  files: File[],
+  stored?: string,
+  append = false,
+  overlay?: number,
+  galleryOnly = false,
+) {
   const project = state().p.id
   if (!files.length) return
+  if (files.some((f) => f.name.endsWith('.cutroom'))) {
+    try {
+      if (files.length !== 1) throw Error('Open one Cutroom project at a time')
+      const { unpackProject } = await import('./archive')
+      const restored = await unpackProject(files[0])
+      if (state().p.id !== project) throw Error('Project changed during import')
+      await switchProject(restored)
+      proxies()
+      return restored.assets
+    } catch (e) {
+      notify(String(e))
+      return
+    }
+  }
+  const imported: Asset[] = []
   jobs++
   const worker = mediaWorker()
   for (const file of files) {
@@ -58,8 +79,9 @@ export async function importFiles(files: File[], stored?: string, append = false
           track.id,
           overlay,
         )
-      } else if (append || !state().p.clips.length) insert(a)
+      } else if (append || (!galleryOnly && !state().p.clips.length)) insert(a)
       else edit({ assets: [...state().p.assets, a] })
+      imported.push(a)
       proxies()
     } catch (e) {
       notify(file.name + ' · ' + String(e))
@@ -67,6 +89,7 @@ export async function importFiles(files: File[], stored?: string, append = false
   }
   worker.terminate()
   if (!--jobs) ui({ busy: '' })
+  return imported
 }
 export async function capture(
   mode: 'Screen' | 'Camera' | 'Microphone',

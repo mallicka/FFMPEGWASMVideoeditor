@@ -106,7 +106,7 @@ function videoAsset(id = 'v', duration = 10) {
   }
 }
 
-test('registers all 8 tools with schemas, annotations, and a shared abort signal', () => {
+test('registers all 15 tools with schemas, annotations, and a shared abort signal', () => {
   const mock = mockContext()
   g.document.modelContext = mock.modelContext
   const controller = webmcp.registerCutroomWebMCP()
@@ -115,10 +115,17 @@ test('registers all 8 tools with schemas, annotations, and a shared abort signal
 
   const names = [...mock.tools.keys()].sort()
   assert.deepEqual(names, [
+    'add_motion_graphic',
     'add_overlay_or_broll',
+    'add_zoom_keyframes',
+    'apply_transition',
     'edit_captions',
+    'enhance_audio',
+    'export_project',
     'export_video',
+    'generate_captions',
     'get_timeline_state',
+    'import_media',
     'remove_pauses',
     'ripple_delete_range',
     'seek_and_preview',
@@ -296,7 +303,10 @@ test('split_and_trim_clip splits, trims, ripples, and validates inputs', async (
       ],
     )
     assert.deepEqual(new Set(clips.map((c) => c.id)), new Set(parsed.clipIds))
-    assert.equal(clips.some((c) => c.id === original.id), false)
+    assert.equal(
+      clips.some((c) => c.id === original.id),
+      false,
+    )
   }
 
   // Trim without ripple.
@@ -574,7 +584,10 @@ test('edit_captions updates text, deletes words, styles unlocked captions, and v
     assert.ok(Math.abs(parsed.duration - 5.5) < 1e-9)
     const auto = store.state().p.clips.filter((c) => c.autoCaption)
     assert.equal(auto.length, 2)
-    assert.equal(auto.some((c) => c.text?.includes('drop')), false)
+    assert.equal(
+      auto.some((c) => c.text?.includes('drop')),
+      false,
+    )
     assert.ok(auto.some((c) => c.text?.includes('keep')))
     assert.ok(auto.some((c) => c.text?.includes('also')))
   }
@@ -857,4 +870,54 @@ test('export_video maps format and quality, calls injected export, and rejects e
   assert.equal(calls.length, before)
   await runError(mock.tools, 'export_video', { format: 'avi' })
   await runError(mock.tools, 'export_video', { quality: 'ultra' })
+})
+
+test('production edits use clip-local timing, respect locks and support undo', async () => {
+  const p = blank('production')
+  p.assets = [videoAsset('v', 8)]
+  const c = clip('video', 2, 5, { asset: 'v', offset: 1 })
+  p.clips = [c]
+  reset(p)
+  const { tools, modelContext } = mockContext()
+  webmcp.registerCutroomWebMCP({ modelContext })
+  const clipId = c.id
+  const key = { time: 1, duration: 2, x: 0.2, y: 0.7, scale: 2 }
+  await runError(tools, 'add_zoom_keyframes', { clipId, keyframes: [key, { ...key, time: 4 }] })
+  assert.equal(store.state().p, p)
+  await run(tools, 'add_zoom_keyframes', { clipId, keyframes: [key] })
+  assert.equal(store.state().p.clips[0].zoomKeys?.[0].scale, 2)
+  store.undo()
+  assert.equal(store.state().p, p)
+  await run(tools, 'apply_transition', { clipId, transition: 'Wipe', duration: 0.2 })
+  assert.equal(store.state().p.clips[0].transition, 'Wipe')
+  await runError(tools, 'generate_captions', { clipId, words: [{ text: 'hi', start: 2, end: 1 }] })
+  await run(tools, 'generate_captions', { clipId, words: [{ text: 'hi', start: 1, end: 2 }] })
+  assert.equal(store.state().p.clips.find((x) => x.caption)?.start, 3)
+  await run(tools, 'add_motion_graphic', { start: 1, duration: 2, text: 'Hello', motion: 'rise' })
+  assert.equal(store.state().p.clips.at(-1)?.keys.y?.length, 2)
+  reset({ ...p, tracks: p.tracks.map((t) => ({ ...t, locked: true })) })
+  for (const name of ['enhance_audio', 'apply_transition', 'add_zoom_keyframes', 'generate_captions']) {
+    await runError(tools, name, { clipId, transition: 'Zoom', keyframes: [key] })
+  }
+})
+
+test('archive round trip keeps edits and media, assigns fresh IDs and rejects truncation', async () => {
+  const { packProject, unpackProject } = await import('../src/engine/archive.ts')
+  const p = blank('archive')
+  p.assets = [{ ...videoAsset('video', 8), url: 'data:video/mp4;base64,AQID' }]
+  p.clips = [clip('video', 0, 3, { asset: 'video', transition: 'Wipe' })]
+  const file = await packProject(p)
+  const stored = new Map<string, Blob>()
+  const write = async (id: string, b: Blob) => {
+    stored.set(id, b)
+  }
+  await assert.rejects(unpackProject(file.slice(0, -1), write))
+  assert.equal(stored.size, 0)
+  const restored = await unpackProject(file, write)
+  assert.notEqual(restored.id, p.id)
+  assert.equal(restored.assets[0].url, undefined)
+  assert.notEqual(restored.assets[0].id, 'video')
+  assert.equal(restored.clips[0].asset, restored.assets[0].id)
+  assert.equal(restored.clips[0].transition, 'Wipe')
+  assert.equal(stored.get(restored.assets[0].id)?.size, 3)
 })
