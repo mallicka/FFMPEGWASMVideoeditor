@@ -26,6 +26,7 @@ import { importFiles, proxies } from './engine/import'
 import { Button, drag } from './components/common'
 import { Rail, Library } from './components/Library'
 import { Viewer } from './components/Viewer'
+import { AgentButton } from './components/Agent'
 import { Review, ReviewButton } from './components/Review'
 import { Inspector } from './components/Inspector'
 import { Timeline } from './components/Timeline'
@@ -152,6 +153,7 @@ export default function App() {
         </div>
         <div className="grow" />
         <InstallButton />
+        <AgentButton />
         <ReviewButton />
         <Button label="Undo (⌘ Z)" disabled={!history.length} onClick={() => undo()}>
           <Undo2 />

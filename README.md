@@ -68,6 +68,12 @@ Mod means Command on macOS or Ctrl on Windows and Linux.
 - The optional speech worker downloads Xenova/whisper-tiny.en from Hugging Face on first use and uses Transformers.js with a WebGPU or WASM backend. Audio stays in the browser. Model downloads need network access and use browser cache space. Long speech selections require additional memory.
 - Actual import and export support depends on the browser's available decoders and encoders. Conversion requires a decodable input. Chroma key handles a chosen background color. The editor does not include a general-purpose person segmentation model or collaborative cloud editing.
 
+## Connect Agent
+
+Open the project in its original tab or installed Cutroom app. Click **Connect Agent → Copy connection request** and paste into a local agent chat. Paste the agent’s one-time code into the dialog, choose whether to allow individual rendered frames, and click **Connect to this project**. Use the connected indicator to inspect recent activity or disconnect.
+
+A [local companion](agent/README.md) bridges one editor session to an MCP client over loopback. It uses the same editing handlers as WebMCP and works without browser automation or a WebMCP flag. The agent can read the current cut, receive changes, leave notes, and propose draft transactions. Review → Assistant shows the proposal. Only a person in the editor can apply it through this connection. Closing the tab, switching projects or disconnecting revokes access.
+
 ## WebMCP (Browser AI Agent Tools)
 
 When the browser provides `document.modelContext`, Cutroom registers twenty semantic tools for browser AI agents. Registration uses the standard `registerTool` API with an `AbortSignal` and cleans up on unmount. When the API is unavailable, Cutroom does nothing.

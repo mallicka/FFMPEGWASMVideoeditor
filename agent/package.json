@@ -1,0 +1,22 @@
+{
+  "name": "cutroom-agent",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Pair a single running Cutroom tab with an MCP client over loopback.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node index.mjs",
+    "test": "node --test test/*.test.mjs",
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

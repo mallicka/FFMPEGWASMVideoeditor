@@ -20,7 +20,7 @@ import { demo } from './demo'
 import { remove } from './engine/files'
 export const panels = ['Media', 'Audio', 'Text', 'Captions', 'Transitions', 'Filters', 'Effects'] as const
 export type Panel = (typeof panels)[number]
-export type Modal = 'projects' | 'export' | 'shortcuts' | 'record' | 'convert' | null
+export type Modal = 'agent' | 'projects' | 'export' | 'shortcuts' | 'record' | 'convert' | null
 type State = {
   review?: 'Notes' | 'Assistant' | 'History'
   lastDecision?: { id: string; accepted: boolean; rollbackId?: string }

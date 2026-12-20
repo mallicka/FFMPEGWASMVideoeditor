@@ -1173,7 +1173,7 @@ function downloadExport(blob: Blob, filename: string) {
 }
 
 export type EditStep = { tool: string; args: Record<string, unknown> }
-const batchable = new Set([
+export const batchable: ReadonlySet<string> = new Set([
   'split_and_trim_clip',
   'ripple_delete_range',
   'remove_pauses',
@@ -1215,6 +1215,7 @@ export async function transaction(
   const tools = buildTools(options, scope)
   const results: Record<string, unknown>[] = []
   for (const step of steps) {
+    options.signal?.throwIfAborted()
     if (!batchable.has(step.tool)) throw Error('Unsupported transaction step: ' + step.tool)
     const tool = tools.find((t) => t.name === step.tool)!
     const result = await tool.execute(step.args)
@@ -1222,6 +1223,7 @@ export async function transaction(
     if (result.isError) throw Error(step.tool + ': ' + payload.error)
     results.push(payload)
   }
+  options.signal?.throwIfAborted()
   requireRevision(baseRevision)
   if (draft === base) return { results, unchanged: true }
   if (propose) {

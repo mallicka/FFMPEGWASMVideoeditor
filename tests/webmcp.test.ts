@@ -1030,3 +1030,71 @@ test('archive remaps pinned sources and version clips alongside media', async ()
   assert.equal(restored.versions![0].timeline.clips[0].asset, restored.assets[0].id)
   assert.equal(notePosition(restored, restored.notes![0]), 2)
 })
+
+test('paired sessions can read editor metadata and stage proposals but cannot directly edit or export', async () => {
+  const { agentCall, pairingParts } = await import('../src/agent.ts')
+  const p = blank('Private review')
+  const c = clip('video', 0, 5, { asset: 'v', x: 22 })
+  p.assets = [{ ...videoAsset('v', 5), url: 'data:video/mp4;base64,never-share' }]
+  p.clips = [c]
+  p.markers = [2]
+  reset(p)
+  const controller = new AbortController()
+  const run = (method: string, args: Record<string, unknown> = {}) =>
+    agentCall(method, args, false, controller.signal)
+  const snap = await run('snapshot')
+  assert.equal(snap.timeline.clips[0].x, 22)
+  assert.deepEqual(snap.timeline.markers, [2])
+  assert.ok(!JSON.stringify(snap).includes('never-share'))
+  assert.throws(() => pairingParts('http://example.com/'), /complete pairing code/)
+  assert.throws(() => pairingParts('65536-' + 'A'.repeat(22)))
+  for (const method of [
+    'export_project',
+    'import_media',
+    'timeline_version',
+    'edit_transaction',
+    'resolve',
+    'frame',
+  ])
+    await assert.rejects(run(method))
+  const { revision } = snap.review
+  const args = {
+    revision,
+    propose: false,
+    label: 'Zoom',
+    steps: [{ tool: 'apply_transition', args: { clipId: c.id, transition: 'Wipe' } }],
+  }
+  await assert.rejects(run('propose', { ...args, steps: [{ tool: 'export_video', args: {} }] }))
+  const q = await run('propose', args)
+  assert.equal(q.proposalId, store.state().proposal?.id)
+  assert.equal(store.state().p, p)
+  assert.equal(store.state().proposal?.draft.clips[0].transition, 'Wipe')
+  await assert.rejects(run('note', { revision, text: 'stale', time: 0 }))
+  store.ui({ proposal: undefined })
+  await run('note', { revision, text: 'Here', time: 1 })
+  assert.equal(store.state().p.notes?.[0].author, 'Agent')
+  await assert.rejects(run('propose', args), /changed/)
+  controller.abort()
+  await assert.rejects(run('snapshot'))
+})
+
+test('disconnect cancels asynchronous draft publication', async () => {
+  const p = blank('Cancel')
+  const c = clip('video', 0, 3, { asset: 'v' })
+  p.assets = [videoAsset('v', 3)]
+  p.clips = [c]
+  reset(p)
+  const controller = new AbortController()
+  const { revision } = await import('../src/review.ts')
+  await assert.rejects(
+    webmcp.transaction('Clean up', [{ tool: 'remove_pauses', args: { clipId: c.id } }], revision(p), true, {
+      signal: controller.signal,
+      runPauseDetector: async () => {
+        controller.abort()
+        return [[0, 1]]
+      },
+    }),
+  )
+  assert.equal(store.state().p, p)
+  assert.equal(store.state().proposal, undefined)
+})

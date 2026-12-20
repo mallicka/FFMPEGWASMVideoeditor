@@ -26,6 +26,7 @@ import {
 } from '../store'
 import { demo } from '../demo'
 import { Button } from './common'
+import { AgentDialog } from './Agent'
 import { ratios } from './Viewer'
 function Projects() {
   const { p, busy, gpu } = useStore()
@@ -466,7 +467,9 @@ export function Dialogs() {
             <X />
           </Button>
         )}
-        {current === 'projects' ? (
+        {current === 'agent' ? (
+          <AgentDialog />
+        ) : current === 'projects' ? (
           <Projects />
         ) : current === 'record' ? (
           <Record />

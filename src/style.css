@@ -2261,3 +2261,95 @@ kbd {
     display: none;
   }
 }
+
+.agent-toggle {
+  font-size: 12px;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.agent-toggle.connected {
+  background: #e5f6ef;
+  color: #086341;
+  border-color: #caebdb;
+}
+.agent-toggle.connected i {
+  width: 8px;
+  height: 8px;
+  border-radius: 100%;
+  background: #169665;
+}
+.agent-card,
+.agent-form,
+.agent-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-card {
+  padding: 15px;
+  border-radius: 12px;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+.agent-step button {
+  align-self: flex-start;
+}
+.agent-form {
+  gap: 15px;
+}
+.agent-form label {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.agent-form input[type='checkbox'] {
+  accent-color: var(--accent);
+  vertical-align: middle;
+}
+.agent-form input[type='password'] {
+  padding: 10px;
+}
+.agent-form p,
+.agent-step p,
+.agent-card p {
+  font-size: 12px;
+  line-height: 1.55;
+  color: #545760;
+  overflow-wrap: anywhere;
+}
+.agent-form [role='alert'] {
+  color: #b93816;
+  user-select: text;
+}
+.agent-limit {
+  display: flex;
+  gap: 8px;
+}
+.agent-limit svg {
+  flex-shrink: 0;
+}
+header:has(.agent-toggle) .projecttitle {
+  position: static;
+  transform: none;
+  min-width: 0;
+}
+header:has(.agent-toggle) .projecttitle button {
+  min-width: 0;
+}
+@media (max-width: 1130px) {
+  .agent-toggle span {
+    display: none;
+  }
+  .agent-toggle {
+    padding: 0 9px;
+  }
+}
+@media (max-width: 480px) {
+  header:has(.agent-toggle) .brand,
+  header:has(.agent-toggle) .install {
+    display: none;
+  }
+  header:has(.agent-toggle) {
+    gap: 2px;
+  }
+}
